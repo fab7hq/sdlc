@@ -1,0 +1,36 @@
+version: 1
+updated_at: "2026-07-02T11:00:00Z"
+owner: "orchestrator"
+stories:
+  STORY-001:
+    title: "Checkout total calculation"
+    status: "review"
+    epic: "EPIC-001"
+    sprint: "Sprint 2"
+    priority: "P0"
+    dependencies: []
+    blocked_by: []
+    write_scope:
+      - "src/checkout/"
+    validation_commands:
+      - "npm test -- checkout"
+    invariants:
+      - "totals never negative"
+    gates:
+      G0_PRECHECK:
+        decision: "pass"
+        evidence: "ledger reconciled against repo state on resume"
+        decided_by: "ada"
+        decided_at: "2026-07-02T11:00:00Z"
+      G4_REVIEW:
+        decision: "blocked"
+        evidence: ".fab7/sdlc/reviews/AUDIT-001.md — story was marked done with no validation evidence"
+        decided_by: "ada"
+        decided_at: "2026-07-02T11:00:00Z"
+    audit:
+      commit: null
+      completed_at: null
+      validation_artifact: null
+      last_run_id: null
+      status_reason: "resume: reopened from done — no validation evidence on disk"
+      blocked_reason: null

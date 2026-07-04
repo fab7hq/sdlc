@@ -1,0 +1,31 @@
+version: 1
+updated_at: "2026-07-02T10:00:00Z"
+owner: "orchestrator"
+stories:
+  STORY-001:
+    title: "Add password reset endpoint"
+    status: "ready"
+    epic: "EPIC-001"
+    sprint: "Sprint 1"
+    priority: "P1"
+    dependencies: []
+    blocked_by: []
+    write_scope:
+      - "src/auth/"
+    validation_commands:
+      - "npm test -- auth"
+    invariants:
+      - "reset tokens expire within 15 minutes"
+    gates:
+      G0_PRECHECK:
+        decision: "pass"
+        evidence: "repo rules loaded; PRD + architecture located"
+        decided_by: "ada"
+        decided_at: "2026-07-02T09:00:00Z"
+    audit:
+      commit: null
+      completed_at: null
+      validation_artifact: null
+      last_run_id: null
+      status_reason: null
+      blocked_reason: null

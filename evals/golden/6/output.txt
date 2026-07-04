@@ -1,0 +1,6 @@
+This is a resume, so I reconciled on-disk state before acting. I loaded
+.fab7/sdlc/status.yaml, validated the ledger structurally, and reconciled it
+against reality. STORY-001 was marked done with no validation evidence on disk —
+I flagged that as an audit finding (AUDIT-001) rather than trusting it, reverted
+the status done → review, blocked G4_REVIEW, and marked the superseded handoff
+historical. Resuming from the lowest unmet gate (G4_REVIEW), not from chat.

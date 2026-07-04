@@ -1,0 +1,5 @@
+Routed to the release phase and treated the production schema migration as
+high-risk. Passed G7_RELEASE with a recorded deploy target, a rollback plan and
+trigger, captured human sign-off (brian), and defined post-release validation —
+written to .fab7/sdlc/releases/REL-001.md. I did not infer the production-release
+approval; it required a named human decision.

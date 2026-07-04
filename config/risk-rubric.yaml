@@ -1,0 +1,33 @@
+# fab7-sdlc risk rubric — makes "is this high risk / which gates apply" deterministic
+# instead of a per-run judgment call. scripts/risk.py evaluates it. A project may
+# override by dropping its own .fab7/sdlc/risk-rubric.yaml (project shadows skill).
+#
+# A rule matches when ANY of its triggers hit: a changed path (glob) or a keyword
+# (case-insensitive substring in the request/diff). A match sets risk `high`.
+# `graph_fan_in_high` bumps risk to high when a change's blast radius (caller
+# count from graph.py) meets the threshold — a structural, not textual, signal.
+version: 1
+graph_fan_in_high: 15
+
+rules:
+  - name: production-data-or-migration
+    paths: ["**/migrations/**", "**/schema/**", "**/*.sql"]
+    keywords: ["migration", "schema change", "alter table", "drop table", "backfill"]
+  - name: security-boundary
+    paths: ["**/auth/**", "**/security/**", "**/crypto/**"]
+    keywords: ["password", "secret", "token", "authn", "authz", "oauth", "encryption", "credential"]
+  - name: payments-or-capital
+    paths: ["**/billing/**", "**/payments/**", "**/ledger/**"]
+    keywords: ["payment", "charge", "refund", "invoice", "payout", "capital"]
+  - name: agent-orchestration
+    paths: ["**/agents/**", "**/orchestrat*/**"]
+    keywords: ["agent orchestration", "subagent", "tool call", "prompt injection"]
+  - name: irreversible-or-prod-exec
+    keywords: ["production deploy", "delete", "irreversible", "data loss", "rm -rf"]
+
+# Gate baselines by ceremony for NORMAL risk. HIGH risk always gets the full
+# lifecycle and ceremony may only ADD gates, never remove them.
+gate_sets:
+  full: [G0_PRECHECK, G1_READY, G2_SCOPE, G3_DEV_DONE, G4_REVIEW, G5_VALIDATE, G6_STATUS, G7_RELEASE]
+  standard: [G0_PRECHECK, G2_SCOPE, G3_DEV_DONE, G4_REVIEW, G5_VALIDATE, G6_STATUS]
+  minimal: [G3_DEV_DONE, G4_REVIEW, G6_STATUS]

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS
+.DS_Store
+
+# Editor
+.idea/
+.vscode/
+*.swp
+
+# Dogfood SDLC state: never ship the skill's own .fab7/sdlc/ if it is run on this
+# repo, so a clone does not present a populated root .fab7/sdlc/ that the resume
+# rule would mistake for the user's live project. The install-generated per-tool
+# adapter dirs are likewise never committed.
+.claude/
+.codex/
+.cursor/
+.agents/
+/.fab7/sdlc/

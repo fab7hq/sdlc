@@ -1,0 +1,87 @@
+# code-graph extension providers — the graph is a REFERENCE, not a single tool.
+#
+# {ext}/scripts/graph.py picks the first AVAILABLE provider in this list to
+# *build* the index (richer external tools win), and records which one built it
+# in .fab7/sdlc/x/code-graph/manifest.yaml. The *query* interface (blast-radius,
+# disjoint) is normalized and provider-independent: the built-in `scan` provider
+# is always available, so the extension never hard-depends on any external CLI.
+#
+# A provider with `detect: null` is built-in (no binary). Otherwise `detect` is a
+# binary probed on PATH; `build` is the shell command to index the repo. Add your
+# own — order = preference (most capable first, portable fallback last).
+version: 1
+
+# Directories that are never source, organized BY LANGUAGE (not framework —
+# framework output dirs like .next/ come from each project's own .gitignore,
+# which graph.py also reads and appends per repo). The union of all lists is
+# applied when indexing; extend a language here rather than hardcoding in code.
+skip_dirs:
+  common:
+    - .git
+    - .codegraph
+    - .fab7/sdlc
+    - .claude
+    - .agents
+    - dist
+    - build
+    - out
+    - coverage
+    - .cache
+    - .idea
+    - .vscode
+  nodejs:
+    - node_modules
+  python:
+    - .venv
+    - venv
+    - __pycache__
+    - .tox
+    - site-packages
+    - .mypy_cache
+    - .pytest_cache
+    - .ruff_cache
+    - .eggs
+  go:
+    - vendor
+  rust:
+    - target
+  jvm:
+    - .gradle
+    - .m2
+  dotnet:
+    - bin
+    - obj
+  ruby:
+    - .bundle
+  php:
+    - vendor
+  terraform:
+    - .terraform
+
+providers:
+  - name: codegraph          # github.com/colbymchenry/codegraph
+    detect: codegraph          # CLI must be installed + wired: see tasks/map-code.md
+    # Runs ONLY at the global level (graph.py build --global), over the symlink
+    # workspace — never per-repo, so its DB lives in the global fab7-sdlc folder
+    # (~/.fab7/sdlc/x/code-graph/workspace/.codegraph/), not inside any repo.
+    build: "codegraph init"
+    db: ".codegraph/codegraph.db"   # relative to the workspace root
+    capabilities: [symbols, calls, cross-repo, mcp]
+
+  - name: scip
+    detect: scip               # sourcegraph SCIP indexers
+    build: "scip index --output {root}/.fab7/sdlc/x/code-graph/index.scip"
+    db: ".fab7/sdlc/x/code-graph/index.scip"
+    capabilities: [symbols, refs]
+
+  - name: ctags
+    detect: ctags              # universal-ctags
+    build: "ctags -R -f {root}/.fab7/sdlc/x/code-graph/tags {root}"
+    db: ".fab7/sdlc/x/code-graph/tags"
+    capabilities: [symbols]
+
+  - name: scan
+    detect: null               # built-in, pure-stdlib fallback — always available
+    build: null                # graph.py indexes directly
+    db: ".fab7/sdlc/x/code-graph/index.json"
+    capabilities: [symbols, refs]

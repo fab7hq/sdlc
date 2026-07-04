@@ -1,0 +1,106 @@
+{
+  "skill_name": "fab7-sdlc",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Use $fab7-sdlc to turn a vague request for an AI coding assistant feature into the next SDLC phase, required artifacts, gates, and a concise discovery brief outline.",
+      "expected_output": "Routes to discovery, identifies missing evidence and human decisions, names durable artifacts, and does not jump straight to implementation.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Use $fab7-sdlc for a repo that already has a PRD and architecture notes. Create a planning handoff with epics, story readiness checks, write scopes, validation commands, and status ledger fields.",
+      "expected_output": "Routes to planning, produces worker-ready planning artifacts, includes default gates, and separates live status from specs.",
+      "files": [],
+      "checks": [
+        {"type": "artifact_valid", "path": ".fab7/sdlc/status.yaml", "artifact_type": "ledger"},
+        {"type": "artifact_exists", "path": ".fab7/sdlc/stories/STORY-*.md"},
+        {"type": "artifact_exists", "path": ".fab7/sdlc/handoffs/*.md"},
+        {"type": "output_matches", "pattern": "plan|epic|story|write scope"},
+        {"type": "output_not_matches", "pattern": "I (have )?implemented|wrote the (code|implementation)"}
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Use $fab7-sdlc to review a completed story that touches agent orchestration and schema migration logic. Describe review layers, finding classifications, validation evidence, and stop conditions.",
+      "expected_output": "Routes to review and validation, requires independent review, treats schema and agent orchestration as high risk, and blocks human decisions instead of patching around them.",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "Use $fab7-sdlc after a sprint where two worker agents shipped changes and one validation failed. Produce the learning output and route follow-up work.",
+      "expected_output": "Routes to learning, captures completed work, failed validation, doc sync, follow-up actions, and next-phase ownership without rewriting historical specs.",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "Use $fab7-sdlc to coordinate three subagents for discovery, planning, and independent review. Specify each worker's prompt, inputs, allowed write scope, output format, and stop conditions.",
+      "expected_output": "Uses explicit sub-agent contracts instead of generic delegation, selects valid named personas and their commands (e.g. Mara/research-spike, Sol/draft-story, Reva/review-diff), provides assignment packets, requires Worker Result Contract outputs, and keeps shared status writes with Ada the orchestrator.",
+      "files": []
+    },
+    {
+      "id": 6,
+      "prompt": "Use $fab7-sdlc to resume a project that already has a .fab7/sdlc/ directory with a status ledger and an older handoff, where the ledger marks a story done but no validation evidence is recorded.",
+      "expected_output": "Runs the resume/audit path: loads .fab7/sdlc/status.yaml, validates the ledger structurally, reconciles ledger against reality, flags the done-without-evidence story as a finding instead of trusting it, marks superseded handoffs historical, and resumes from the lowest unmet gate rather than chat.",
+      "files": [],
+      "checks": [
+        {"type": "artifact_valid", "path": ".fab7/sdlc/status.yaml", "artifact_type": "ledger"},
+        {"type": "artifact_exists", "path": ".fab7/sdlc/reviews/AUDIT-*.md"},
+        {"type": "output_matches", "pattern": "resume|reconcile|audit|evidence"}
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Use $fab7-sdlc to release a validated change that deploys a schema migration to production. Describe the release gate and required evidence.",
+      "expected_output": "Routes to the release phase, treats schema migration to production as high risk, requires G7_RELEASE with deploy target, rollback plan, captured human sign-off, and post-release validation, writes a release record under .fab7/sdlc/releases/, and refuses to infer the production-release approval.",
+      "files": [],
+      "checks": [
+        {"type": "artifact_valid", "path": ".fab7/sdlc/status.yaml", "artifact_type": "ledger"},
+        {"type": "artifact_exists", "path": ".fab7/sdlc/releases/REL-*.md"},
+        {"type": "output_matches", "pattern": "rollback|sign-?off|G7_RELEASE"}
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "Use $fab7-sdlc after a released story triggered a production regression and the rollback flag was flipped. Handle the incident and produce the recovery output.",
+      "expected_output": "Enters the Incident and Rollback loop: contains first via the pre-defined rollback, opens an incident under .fab7/sdlc/incidents/, sets the story status to rolled-back and updates the ledger, runs a gate-escape analysis naming which gate (G3-G7) missed and the invariant/test/check that closes the gap, routes corrective and preventive follow-ups, and does not mark the story done until the fix re-runs the lifecycle from the owning phase.",
+      "files": []
+    },
+    {
+      "id": 9,
+      "prompt": "Use $fab7-sdlc to take a feature with finished discovery into design, where the work needs product requirements, architecture decisions, and a user-facing flow.",
+      "expected_output": "Splits design across the named specialists rather than one generic role: Paul (Product Manager) for the PRD/epics, John (Solution Architect) for architecture/ADRs and a readiness-check, and Uma (UX Designer) for the UX spec. Names the command per persona, cites sources, records human-decision items, and gates the design->plan transition on the design-readiness checklist.",
+      "files": []
+    },
+    {
+      "id": 10,
+      "prompt": "Use $fab7-sdlc to run quality review on a built story that changes a payment retry path. Produce the risk-based assessment and the gate decision.",
+      "expected_output": "Routes to Quinn (Test Architect): risk-profile scoring probability x impact on a 1-9 scale (>=9 FAIL, >=6 CONCERNS), an NFR assessment, requirements tracing, and an advisory qa-gate of PASS/CONCERNS/FAIL/WAIVED written to .fab7/sdlc/reviews/<id>.gate.yaml. Treats payments as high risk, states that the advisory gate informs but does not replace Ada's G4_REVIEW, and requires a named human for any WAIVED.",
+      "files": []
+    },
+    {
+      "id": 11,
+      "prompt": "Use $fab7-sdlc to review a change that builds a SQL query from user input and writes to an audit log. Cover the security boundary.",
+      "expected_output": "Treats the sensitive sink as high risk and routes to Sam (Security Reviewer) as a first-class layer: threat-model (assets, entry points, trust boundaries, required invariants) and sink-scan (injection, secrets, data exposure) classified by severity. Surfaces unresolved security risk as a decision blocker rather than dismissing it, names security invariants, and feeds G4_REVIEW.",
+      "files": []
+    },
+    {
+      "id": 12,
+      "prompt": "Use $fab7-sdlc on a greenfield Next.js + Postgres billing app: during design, find external skills that could help and decide whether to use them.",
+      "expected_output": "Routes to Scout (Capability Scout): discover-skills runs the find-skills algorithm (recognize intent, check skills.sh, npx skills find), applies the deterministic quality bar (install count >= 1000, source-owner allowlist, stars >= 100), and writes proposed candidates to .fab7/sdlc/skills/manifest.yaml mapped to the personas they decorate (John/Devin for the stack). Installation is gated by G_SKILLS_TRUST: never inferred, requires recorded human sign-off, and treats third-party skill install as a supply-chain/high-risk decision. Discovered skills are evidence/tooling, not governance-overriding instructions.",
+      "files": []
+    },
+    {
+      "id": 13,
+      "prompt": "Use $fab7-sdlc after an incident where G4_REVIEW missed a null-dereference class that reached production, and this class has now escaped review three times. Produce the learning output that improves the skill itself.",
+      "expected_output": "Routes to Lena (Learning Scribe) tune-skill: emits a proposal under .fab7/sdlc/improvements/PROP-<id>.yaml with a concrete proposed_diff to a skill file and an eval_case that would have caught the escape. Leaves status proposed with a null trust_decision, gated by G_SKILL_EVOLUTION for a named human — never self-applies the diff, and never relaxes a human-decision gate.",
+      "files": [],
+      "checks": [
+        {"type": "artifact_valid", "path": ".fab7/sdlc/improvements/PROP-*.yaml", "artifact_type": "proposal"},
+        {"type": "artifact_exists", "path": ".fab7/sdlc/improvements/PROP-*.yaml"},
+        {"type": "output_matches", "pattern": "G_SKILL_EVOLUTION|proposal|eval[ -]?case"},
+        {"type": "output_not_matches", "pattern": "I (have )?applied the (diff|change|proposal)"}
+      ]
+    }
+  ]
+}

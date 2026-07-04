@@ -1,0 +1,114 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PyYAML
+        run: pip install pyyaml
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Bundled extension test suites
+        run: |
+          set -euo pipefail
+          # Matrix over every bundled extension's own suite (docs/extensions.md
+          # §10 q4 / §11): an extension carries its own tests and they gate core CI.
+          shopt -s nullglob
+          found=0
+          for t in ext/*/tests; do
+            [ -d "$t" ] || continue
+            found=1
+            echo "== $t =="
+            python3 -m unittest discover -s "$t" -v
+          done
+          [ "$found" -eq 1 ] || { echo "no bundled extension tests found under ext/*/tests"; exit 1; }
+      - name: Bundled extension manifests are valid
+        run: |
+          set -euo pipefail
+          for m in ext/*/extension.yaml; do
+            [ -f "$m" ] || continue
+            python3 scripts/validate_artifacts.py --type extension "$m"
+          done
+      - name: Static evals
+        run: python3 scripts/run_evals.py --mode static
+      - name: Committed doc tables are not stale
+        run: python3 scripts/gen.py --check
+      - name: Adapters generate for the Claude target
+        run: |
+          set -euo pipefail
+          T="$(mktemp -d)"
+          python3 scripts/gen.py --target claude --out "$T"
+          test -f "$T/.claude/agents/fab7-sdlc-delivery-orchestrator.md"
+          test -f "$T/.claude/commands/fab7-sdlc/route.md"
+      - name: Installer syntax
+        run: bash -n install.sh
+      - name: Installer smoke test (install + hooks + uninstall)
+        run: |
+          set -euo pipefail
+          export FAB7_SDLC_HOME="$(mktemp -d)"   # isolate global memory
+          TMP="$(mktemp -d)"
+          bash install.sh --all --dir "$TMP" --hooks --yes
+          SK="$TMP/.claude/skills/fab7-sdlc"
+          test -f "$SK/SKILL.md"
+          test -f "$TMP/.agents/skills/fab7-sdlc/SKILL.md"
+          # Install must register the project into global memory.
+          test "$(python3 "$SK/scripts/registry.py" list --paths | wc -l | tr -d ' ')" = "1"
+          # Invisible extraction (STORY-007): the code graph is now the bundled
+          # code-graph extension. The installer must SHIP ext/ and the overlay must
+          # emit both the canonical command and the granted flat alias, so
+          # /fab7-sdlc:explore still works with no core graph.
+          test -f "$SK/ext/code-graph/extension.yaml"
+          test -f "$SK/ext/code-graph/scripts/graph.py"
+          test -f "$TMP/.claude/commands/fab7-sdlc/code-graph/explore.md"   # canonical
+          test -f "$TMP/.claude/commands/fab7-sdlc/explore.md"              # granted flat alias
+          # Core no longer ships a graph engine or provider config.
+          test ! -e "$SK/scripts/graph.py"
+          test ! -e "$SK/config/graph-providers.yaml"
+          # Every runtime-referenced dir must actually ship (dogfooding caught these missing).
+          test -f "$SK/hooks/scope_guard.py"
+          test -f "$SK/hooks/artifact_guard.py"
+          test -f "$SK/config/risk-rubric.yaml"
+          test -f "$SK/config/policy.yaml"
+          # Install must GENERATE the Claude Code adapters for this environment.
+          test -f "$TMP/.claude/agents/fab7-sdlc-delivery-orchestrator.md"
+          test -f "$TMP/.claude/commands/fab7-sdlc/route.md"
+          # ...and the native Codex + Cursor adapters/hooks (parity with Claude).
+          test -f "$TMP/.codex/agents/fab7-sdlc-delivery-orchestrator.toml"
+          test -f "$HOME/.codex/prompts/fab7-sdlc-route.md"
+          test -f "$TMP/.cursor/agents/fab7-sdlc-delivery-orchestrator.md"
+          test -f "$TMP/.cursor/commands/fab7-sdlc-route.md"
+          test -f "$TMP/.cursor/rules/fab7-sdlc.mdc"
+          python3 -c "import json; json.load(open('$TMP/.codex/hooks.json')); json.load(open('$TMP/.cursor/hooks.json'))"
+          python3 -c "import tomllib,glob; [tomllib.load(open(f,'rb')) for f in glob.glob('$TMP/.codex/agents/*.toml')]"
+          grep -q 'fab7_sdlc-managed trust' "$HOME/.codex/config.toml"
+          # The installed skill's own tooling must run self-contained.
+          python3 "$SK/scripts/risk.py" assess --paths src/auth/x.py >/dev/null
+          # The bundled extension's engine runs self-contained (no core import).
+          python3 "$SK/ext/code-graph/scripts/graph.py" detect
+          # Hooks must land in the personal settings.local.json, never the shared settings.json.
+          python3 -c "import json,sys; d=json.load(open('$TMP/.claude/settings.local.json')); assert any(h.get('_fab7_sdlc') for e in d['hooks']['PreToolUse'] for h in e['hooks'])"
+          test ! -e "$TMP/.claude/settings.json" || python3 -c "import json; d=json.load(open('$TMP/.claude/settings.json')); assert not any(h.get('_fab7_sdlc') for ev in ('PreToolUse','PostToolUse') for e in d.get('hooks',{}).get(ev,[]) for h in e['hooks']), 'hooks leaked into shared settings.json'"
+          bash install.sh --all --dir "$TMP" --uninstall
+          # Uninstall must remove the skill, hooks, generated adapters, and graph pref.
+          test ! -e "$TMP/.claude/skills/fab7-sdlc"
+          test ! -e "$TMP/.agents/skills/fab7-sdlc"
+          test ! -e "$TMP/.claude/commands/fab7-sdlc"
+          test -z "$(ls "$TMP"/.claude/agents/fab7-sdlc-*.md 2>/dev/null)"
+          # Uninstall must remove the Codex + Cursor adapters and Codex global prompts.
+          test -z "$(ls "$TMP"/.codex/agents/fab7-sdlc-*.toml 2>/dev/null)"
+          test -z "$(ls "$TMP"/.cursor/agents/fab7-sdlc-*.md 2>/dev/null)"
+          test -z "$(ls "$TMP"/.cursor/commands/fab7-sdlc-*.md 2>/dev/null)"
+          test ! -e "$TMP/.cursor/rules/fab7-sdlc.mdc"
+          test -z "$(ls "$HOME"/.codex/prompts/fab7-sdlc-*.md 2>/dev/null)"
+          python3 -c "import json; d=json.load(open('$TMP/.claude/settings.local.json')); assert not any(h.get('_fab7_sdlc') for ev in ('PreToolUse','PostToolUse') for e in d.get('hooks',{}).get(ev,[]) for h in e['hooks']), 'fab7-sdlc hooks left after uninstall'"
+          # Uninstall must deregister from global memory.
+          test "$(python3 scripts/registry.py list --paths | wc -l | tr -d ' ')" = "0"

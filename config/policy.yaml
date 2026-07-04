@@ -1,0 +1,11 @@
+# fab7-sdlc policy — deterministic quality/trust bar for the skill-decoration
+# layer (G_SKILLS_TRUST). validate_artifacts.py reads this; a project may
+# override any key by dropping its own .fab7/sdlc/policy.yaml (project shadows skill).
+skills_trust:
+  install_count_min: 1000
+  stars_min: 100
+  owner_allowlist:
+    - vercel-labs
+    - anthropics
+    - anthropic
+    - microsoft

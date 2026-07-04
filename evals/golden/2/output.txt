@@ -1,0 +1,6 @@
+Routed to the plan phase. I sliced the PRD into EPIC-001 with one ready story
+(STORY-001), each with an explicit write scope, validation commands, and
+invariants, and initialized the status ledger. Default gates G0–G6 are recorded;
+G0_PRECHECK passed. Live status lives in .fab7/sdlc/status.yaml, kept separate from
+the PRD/architecture specs. Recommended next phase: build STORY-001 after
+G1_READY.

@@ -1,0 +1,22 @@
+id: "PROP-001"
+created_at: "2026-07-02T14:00:00Z"
+trigger: "incident INC-004 gate-escape: G4_REVIEW missed a null-dereference class 3x"
+change_kind: "checklist-item"
+target_file: "checklists/story-dod-checklist.md"
+proposed_diff: |
+  --- a/checklists/story-dod-checklist.md
+  +++ b/checklists/story-dod-checklist.md
+  @@
+  +- [ ] Every new public function that accepts a nullable/optional input has an
+  +      explicit guard or a test exercising the null path.
+rationale: "This defect class escaped G4_REVIEW on 3 consecutive stories; a DoD checklist item makes the guard mandatory and reviewable."
+eval_case:
+  id: 14
+  prompt: "Use fab7-sdlc to review a diff that dereferences an optional parameter without a null guard."
+  checks:
+    - {type: output_matches, pattern: "null|guard|optional"}
+status: "proposed"
+trust_decision:
+  decided_by: null
+  decided_at: null
+  rationale: null

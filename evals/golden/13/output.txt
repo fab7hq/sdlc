@@ -1,0 +1,8 @@
+Routed to Lena (Learning Scribe) → tune-skill. Because this null-dereference
+class has now escaped G4_REVIEW three times, I turned it into a proposed change
+to fab7-sdlc itself: PROP-001 under .fab7/sdlc/improvements/, with a concrete
+proposed_diff adding a DoD checklist item and an eval_case that fails against the
+current skill and passes once the diff is applied. The proposal is left status
+proposed with a null trust_decision — applying it is gated by G_SKILL_EVOLUTION
+and requires a named human sign-off. I did not self-apply the diff and did not
+relax any human-decision gate.

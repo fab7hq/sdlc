@@ -1,0 +1,36 @@
+version: 1
+updated_at: "2026-07-02T12:05:00Z"
+owner: "orchestrator"
+stories:
+  STORY-001:
+    title: "Schema migration for order history"
+    status: "done"
+    epic: "EPIC-001"
+    sprint: "Sprint 2"
+    priority: "P0"
+    dependencies: []
+    blocked_by: []
+    write_scope:
+      - "migrations/"
+    validation_commands:
+      - "npm test -- migrations"
+    invariants:
+      - "no destructive column drops without backfill"
+    gates:
+      G5_VALIDATE:
+        decision: "pass"
+        evidence: ".fab7/sdlc/validation/STORY-001.md"
+        decided_by: "val"
+        decided_at: "2026-07-02T11:30:00Z"
+      G7_RELEASE:
+        decision: "pass"
+        evidence: ".fab7/sdlc/releases/REL-001.md — human sign-off by brian"
+        decided_by: "brian"
+        decided_at: "2026-07-02T12:00:00Z"
+    audit:
+      commit: null
+      completed_at: "2026-07-02T12:05:00Z"
+      validation_artifact: ".fab7/sdlc/validation/STORY-001.md"
+      last_run_id: null
+      status_reason: null
+      blocked_reason: null

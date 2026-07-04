@@ -1,0 +1,29 @@
+name: code-graph
+version: 0.1.0
+description: "Cross-repo code graph: blast-radius scopes, /fab7-sdlc:explore, seams"
+requires_core: ">=0.1"
+trust_tier: 2                       # ships setup/teardown code (§7)
+source: "fab7hq/code-graph@bundled" # bundled with the skill; version-locked to the release (§8)
+
+requires_tools:
+  - {bin: codegraph, install_url: "https://github.com/colbymchenry/codegraph", optional: true}
+
+setup:                              # §5.1 — runs at enable, not at core install
+  questions:
+    - {id: engine, prompt: "Code graph engine?", options: [codegraph, scan, none], default: scan}
+  run:      ["python3 {ext}/scripts/setup.py --engine {engine}"]
+  teardown: ["python3 {ext}/scripts/setup.py --remove"]
+
+contributes:
+  commands:
+    - {persona: capability_scout, command: explore,        task: tasks/explore.md,        alias: flat}
+    - {persona: capability_scout, command: map-code,       task: tasks/map-code.md,       alias: flat}
+    - {persona: capability_scout, command: discover-seams, task: tasks/discover-seams.md, alias: flat}
+  skill: skill/                     # agent-facing knowledge (§5.4)
+  strengthens:
+    - {gate: G2_SCOPE, evidence: "blast-radius disjointness",
+       check: "python3 {ext}/scripts/graph.py disjoint --a {a} --b {b}"}
+    - {input: risk.fan_in, command: "python3 {ext}/scripts/graph.py blast-radius {paths}"}
+  artifacts:
+    - {path: ".fab7/sdlc/x/code-graph/seams.yaml", type: "code-graph:seams",
+       validator: "{ext}/scripts/validate_seams.py"}
