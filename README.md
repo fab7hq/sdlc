@@ -14,7 +14,7 @@
 
 Give your AI coding agents a real SDLC: durable artifacts, enforced gates, independent review, cross-repo memory, and lessons that compound over time — instead of one long chat that forgets, skips review, and repeats its mistakes.
 
-Fab7 SDLC is the first fabric woven by **Fab7** — the discipline your AI agents wear to ship well-made work. Marketing and research fabrics are on the loom.
+Fab7 SDLC is the first fabric woven by **Fab7** — the discipline your AI agents wear to ship well-made work.
 
 Works with Claude Code, Codex, and Cursor as first-class targets — each gets native, delegatable subagents, real slash commands, and blocking enforcement hooks — plus any other agents-standard tool via `AGENTS.md`. One command to install.
 
