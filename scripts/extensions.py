@@ -258,6 +258,97 @@ def resolve_slots(enabled_exts):
 
 
 # --------------------------------------------------------------------------- #
+# Manifest normalization (docs/extensions.md §3.1, docs/architecture.md §6) —
+# the ergonomic `contributes`/`provides` keys are SUGAR over exactly two internal
+# record shapes, and v2 normalizes every key into them at scan time:
+#
+#   decoration record  {ext, target, mode, payload}  — definition plane (§5.0):
+#       composes into a resolved definition (add a command, fill a slot, strengthen
+#       a gate, provide evidence, register an artifact type, append checklist items,
+#       add knowledge). `target` is a points-registry address `kind:id`.
+#   hook record  {ext, on, filter, verb, run, budget_ms} — instance plane (§5.5):
+#       reacts to a lifecycle transition. Carried verbatim; DISPATCH IS UNTOUCHED
+#       here (that generalization is V2-M2) — this only parses + exposes them.
+#
+# Manifests do NOT change (the sugar keys stay); this is the single normalized form
+# every later mechanism reads instead of re-walking `contributes`. Values keep their
+# raw `{ext}` tokens — expansion to absolute paths happens at query time, exactly as
+# the v1 resolver did. Normalization is static + total: a malformed entry is skipped,
+# never fatal (registry-checked validation is STORY-013 / FR-3), so the scanner
+# cannot crash on a fat-fingered manifest.
+#
+# The §3.1 map (manifest key -> record):
+#   contributes.commands  -> persona:<key>      / add-command
+#   provides: [<slot>]    -> slot:<name>        / fill
+#   strengthens: {gate}   -> gate:<id>          / strengthen
+#   strengthens: {input}  -> evidence:<name>    / provide
+#   contributes.artifacts -> artifact:<type>    / register-type
+#   contributes.checklists-> checklist:<name>   / append-items
+#   contributes.skill     -> persona:*          / add-knowledge
+#   contributes.hooks     -> hook records, verbatim
+# --------------------------------------------------------------------------- #
+def normalize_manifest(ext):
+    """Compile one extension's manifest sugar keys into internal decoration/hook
+    records (§3.1). Returns {"decorations": [...], "hooks": [...]}."""
+    name = ext["name"]
+    manifest = ext.get("manifest")
+    if not isinstance(manifest, dict):
+        manifest = {}
+    contributes = manifest.get("contributes")
+    if not isinstance(contributes, dict):  # a non-dict `contributes` is malformed -> nothing to normalize
+        contributes = {}
+    decos, hooks = [], []
+
+    def deco(target, mode, payload):
+        decos.append({"ext": name, "target": target, "mode": mode, "payload": payload})
+
+    # contributes.commands -> persona:<key> / add-command. A command with no
+    # `persona` has no `persona:<key>` target and cannot normalize (§3.1) — skipped.
+    for c in contributes.get("commands") or []:
+        if isinstance(c, dict) and c.get("command") and c.get("persona"):
+            task = f"{{ext}}/{c['task']}" if c.get("task") else None
+            deco(f"persona:{c['persona']}", "add-command",
+                 {"command": c["command"], "persona": c["persona"],
+                  "task": task, "alias": c.get("alias")})
+    # provides: [<slot>] -> slot:<name> / fill  (same list-only guard as resolve_slots)
+    provides = manifest.get("provides")
+    if isinstance(provides, list):
+        for slot in provides:
+            if isinstance(slot, str) and slot:
+                deco(f"slot:{slot}", "fill", {"slot": slot})
+    # strengthens: {gate} -> gate:<id>/strengthen ; {input} -> evidence:<name>/provide
+    for s in contributes.get("strengthens") or []:
+        if not isinstance(s, dict):
+            continue
+        if s.get("gate") and s.get("check"):
+            deco(f"gate:{s['gate']}", "strengthen",
+                 {"check": s["check"], "evidence": s.get("evidence", "")})
+        if s.get("input") and s.get("command"):
+            deco(f"evidence:{s['input']}", "provide", {"command": s["command"]})
+    # contributes.artifacts -> artifact:<type> / register-type (type is namespaced <ext>:<t>)
+    for a in contributes.get("artifacts") or []:
+        if isinstance(a, dict) and a.get("type"):
+            deco(f"artifact:{a['type']}", "register-type",
+                 {"path": a.get("path"), "type": a["type"], "validator": a.get("validator")})
+    # contributes.checklists -> checklist:<name> / append-items (additive, T0)
+    for cl in contributes.get("checklists") or []:
+        if isinstance(cl, dict) and cl.get("name"):
+            deco(f"checklist:{cl['name']}", "append-items",
+                 {"name": cl["name"], "items": cl.get("items") or []})
+    # contributes.skill -> persona:* / add-knowledge (global agent-facing knowledge, §5.4)
+    skill = contributes.get("skill")
+    if isinstance(skill, str) and skill:
+        deco("persona:*", "add-knowledge", {"skill": f"{{ext}}/{skill}"})
+    # contributes.hooks -> hook records, verbatim (instance plane, §5.5)
+    for h in contributes.get("hooks") or []:
+        if isinstance(h, dict) and h.get("on"):
+            hooks.append({"ext": name, "on": h["on"], "filter": h.get("filter") or {},
+                          "verb": h.get("verb"), "run": h.get("run"),
+                          "budget_ms": h.get("budget_ms")})
+    return {"decorations": decos, "hooks": hooks}
+
+
+# --------------------------------------------------------------------------- #
 # Resolver (§4.4)
 # --------------------------------------------------------------------------- #
 class Resolver:
@@ -275,6 +366,14 @@ class Resolver:
             for a in contributes.get("artifacts") or []:
                 if isinstance(a, dict) and a.get("type"):
                     self._artifact_types[a["type"]] = (e, a)
+        # Normalized records (§3.1), built once in EXTENSION-NAME order so every
+        # additive query composes deterministically (§5.5, algebra rule 4) — never
+        # scan order. Values keep raw {ext}; expansion is at query time.
+        self._decorations, self._hooks = [], []
+        for e in sorted(enabled_exts, key=lambda x: x["name"]):
+            norm = normalize_manifest(e)
+            self._decorations.extend(norm["decorations"])
+            self._hooks.extend(norm["hooks"])
 
     def expand(self, ext, template):
         e = ext if isinstance(ext, dict) else self._by_name.get(ext)
@@ -305,41 +404,76 @@ class Resolver:
     def commands(self):
         return [self._cmd_result(e, c) for e, c in self._commands.values()]
 
+    def _expand_payload(self, ext_name, payload):
+        """Copy `payload` with every string value {ext}-expanded for `ext_name`.
+        Non-string values (lists, numbers, None) pass through untouched."""
+        e = self._by_name.get(ext_name)
+        return {k: (self.expand(e, v) if isinstance(v, str) else v)
+                for k, v in payload.items()}
+
+    def decorations(self, target=None, mode=None, ext=None):
+        """The generic query core prose converges on (§5.6): every enabled
+        decoration matching the filters, {ext}-expanded, in extension-name order
+        (the composition order — additive targets compose here, exclusive targets
+        are resolved by the v1 aliases below). Filters: `target` (points address
+        `kind:id`, e.g. gate:G2_SCOPE / slot:discovery-provider / persona:quinn),
+        `mode`, `ext`. All optional — omitting `target` lists across targets."""
+        out = []
+        for r in self._decorations:
+            if target is not None and r["target"] != target:
+                continue
+            if mode is not None and r["mode"] != mode:
+                continue
+            if ext is not None and r["ext"] != ext:
+                continue
+            out.append({"ext": r["ext"], "target": r["target"], "mode": r["mode"],
+                        "payload": self._expand_payload(r["ext"], r["payload"])})
+        return out
+
+    def hooks(self, ext=None):
+        """Enabled hook records (instance plane, §5.5), `run` {ext}-expanded, in
+        extension-name order. PARSE + EXPOSE only — dispatch is unchanged (V2-M2):
+        artifact_guard keeps reading what it reads today."""
+        out = []
+        for h in self._hooks:
+            if ext is not None and h["ext"] != ext:
+                continue
+            e = self._by_name.get(h["ext"])
+            run = self.expand(e, h["run"]) if isinstance(h.get("run"), str) else h.get("run")
+            out.append({**h, "run": run})
+        return out
+
+    # ------------------------------------------------------------------- #
+    # v1 queries — now THIN ALIASES over the normalized records (§5.6, AC3).
+    # Each reshapes `decorations(...)` back to its historical output so callers
+    # and the byte-identical parity tests (NFR-2) see no change.
+    # ------------------------------------------------------------------- #
     def resolve_slot(self, slot):
-        """The enabled extension filling capability slot `slot`, with the
-        commands it contributes — or None if the slot is empty or contested.
-        Lets core prose ask for "the enabled discovery provider" by slot name."""
+        """The enabled extension filling capability slot `slot`, with the commands
+        it contributes — or None if the slot is empty or contested. Ownership from
+        the resolved slot map (contested -> nobody, §4.3); the command list is
+        composed from the normalized add-command records."""
         owner = self._slots.get(slot)
         if not owner:
             return None
-        cmds = [self._cmd_result(e, c) for (e, c) in self._commands.values()
-                if e["name"] == owner]
+        cmds = [{"ext": r["ext"], "command": r["payload"]["command"],
+                 "persona": r["payload"]["persona"], "task": r["payload"]["task"]}
+                for r in self.decorations(mode="add-command", ext=owner)]
         return {"slot": slot, "ext": owner, "commands": cmds}
 
     def strengthens_for_gate(self, gate):
-        """Every enabled extension's `strengthens` check bound to `gate`, with
-        {ext} expanded to an absolute path. Lets a core gate-check task run "the
-        enabled strengthening checks for G2_SCOPE" without naming an extension
-        (§5.6). Extension-name order for deterministic execution (§5.5)."""
-        out = []
-        for e in sorted(self._enabled, key=lambda x: x["name"]):
-            for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
-                if isinstance(s, dict) and s.get("gate") == gate and s.get("check"):
-                    out.append({"ext": e["name"], "gate": gate,
-                                "evidence": s.get("evidence", ""),
-                                "check": self.expand(e, s["check"])})
-        return out
+        """Every enabled extension's `strengthens` check bound to `gate`, {ext}
+        expanded — "the enabled strengthening checks for G2_SCOPE" without naming
+        an extension (§5.6). Extension-name order (§5.5)."""
+        return [{"ext": r["ext"], "gate": gate,
+                 "evidence": r["payload"]["evidence"], "check": r["payload"]["check"]}
+                for r in self.decorations(f"gate:{gate}", mode="strengthen")]
 
     def strengthens_inputs(self, slot):
-        """Every enabled extension's `strengthens` entry that fills core's
-        optional evidence input `slot` (e.g. blast-radius), {ext}-expanded (§5.6)."""
-        out = []
-        for e in sorted(self._enabled, key=lambda x: x["name"]):
-            for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
-                if isinstance(s, dict) and s.get("input") == slot and s.get("command"):
-                    out.append({"ext": e["name"], "input": slot,
-                                "command": self.expand(e, s["command"])})
-        return out
+        """Every enabled extension's `strengthens` entry that fills core's optional
+        evidence input `slot` (e.g. blast-radius), {ext}-expanded (§5.6)."""
+        return [{"ext": r["ext"], "input": slot, "command": r["payload"]["command"]}
+                for r in self.decorations(f"evidence:{slot}", mode="provide")]
 
 
 # --------------------------------------------------------------------------- #
@@ -827,6 +961,15 @@ def main(argv=None):
     st.add_argument("--input", dest="input_slot", help="evidence input slot, e.g. blast-radius")
     sub.add_parser("points", help="the socket registry: every core decoration point as one row"
                    ).add_argument("--json", action="store_true")
+    dec = sub.add_parser("decorations",
+                         help="the composed, {ext}-expanded decorations for a target (the generic query)")
+    dec.add_argument("--target", help="points address kind:id, e.g. gate:G2_SCOPE, slot:discovery-provider")
+    dec.add_argument("--mode", help="filter by decoration mode, e.g. strengthen, add-command, fill")
+    dec.add_argument("--ext", help="filter by contributing extension name")
+    dec.add_argument("--json", action="store_true")
+    hk = sub.add_parser("hooks", help="enabled hook records (instance plane; parse+expose only)")
+    hk.add_argument("--ext", help="filter by contributing extension name")
+    hk.add_argument("--json", action="store_true")
     en = sub.add_parser("enable", help="enable an extension and run its setup")
     en.add_argument("name"); en.add_argument("--by", help="human recording the trust decision")
     en.add_argument("--set", action="append", metavar="k=v", help="answer a setup question (repeatable)")
@@ -919,6 +1062,30 @@ def main(argv=None):
         for r in rows:
             print(line((r["address"], modes(r), r["exclusivity"], pol(r),
                         r["min_tier"], r["arity"])))
+        return 0
+    if args.cmd == "decorations":
+        recs = resolver.decorations(args.target, args.mode, args.ext)
+        if args.json:
+            print(json.dumps(recs, indent=2))
+            return 0
+        if not recs:
+            sel = " ".join(f"{k}={v}" for k, v in
+                           (("target", args.target), ("mode", args.mode), ("ext", args.ext)) if v)
+            print(f"no enabled decorations{(' for ' + sel) if sel else ''}", file=sys.stderr)
+            return 0
+        for r in recs:
+            print(f"{r['ext']}\t{r['target']}\t{r['mode']}\t{json.dumps(r['payload'])}")
+        return 0
+    if args.cmd == "hooks":
+        recs = resolver.hooks(args.ext)
+        if args.json:
+            print(json.dumps(recs, indent=2))
+            return 0
+        if not recs:
+            print("no enabled hook records", file=sys.stderr)
+            return 0
+        for h in recs:
+            print(f"{h['ext']}\t{h['on']}\t{h.get('verb')}\t{h.get('run')}")
         return 0
     if args.cmd == "enable":
         answers = dict(kv.split("=", 1) for kv in (args.set or []) if "=" in kv)
