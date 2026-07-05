@@ -100,7 +100,9 @@ Rules:
 | Scout | `rank-skills` | `tasks/rank-skills.md` | Ranked candidate set in the manifest | G_SKILLS_TRUST |
 | Scout | `decorate-roles` | `tasks/decorate-roles.md` | `decorates`/phase mapping; `decorations` field for packets | G_SKILLS_TRUST |
 
-`map-code`, `discover-seams`, and `explore` are contributed by the bundled `code-graph` extension (default-enabled) — see the generated extensions index (`references/extensions-index.md`) and docs/extensions.md §9.
+Scout's commands are provider-neutral governance (the bootstrap rule, docs/extensions.md §9): core owns the quality bar, the skills manifest, and the `G_SKILLS_TRUST` human gate, and names no discovery tool. The candidate search and install are supplied by whichever enabled extension fills the `discovery-provider` capability slot (`python3 scripts/extensions.py resolve --slot discovery-provider`); with no provider enabled, discovery falls back to inspection only.
+
+Enabled extensions contribute additional commands, invoked as `/fab7-sdlc:<ext>:<command>` (or a flat alias when one is granted). Core does not enumerate them here — resolve them from manifests (`python3 scripts/extensions.py list`) or read the generated local roster `.fab7/sdlc/extensions-index.md`; the mechanism is docs/extensions.md §9.
 
 ## Discover
 

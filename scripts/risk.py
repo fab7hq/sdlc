@@ -100,7 +100,8 @@ def main(argv=None):
     a = sub.add_parser("assess", help="assess risk + required gates")
     a.add_argument("--paths", default="", help="comma-separated changed paths")
     a.add_argument("--text", default="", help="request/diff text to scan for keywords")
-    a.add_argument("--fan-in", help="blast-radius caller count (from graph.py)")
+    a.add_argument("--fan-in", help="blast-radius caller count (from an enabled "
+                   "extension's blast-radius evidence command, if any)")
     a.add_argument("--ceremony", default="standard", choices=["minimal", "standard", "strict"])
     a.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)

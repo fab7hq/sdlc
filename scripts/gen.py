@@ -509,32 +509,13 @@ EXT_ADAPTER_OUTPUTS = {
 }
 
 
-def _ext_invocation(name, command, aliases):
-    return f"/fab7-sdlc:{command}" if aliases.get(command) == name else f"/fab7-sdlc:{name}:{command}"
-
-
-def extensions_index_body(exts, aliases=None):
-    """One row per enabled extension: name, command invocations, purpose. No
-    absolute paths — deterministic across clones (§5.4)."""
-    aliases = aliases or {}
-    if not exts:
-        return "_No extensions enabled._"
-    rows = ["| Extension | Commands | Purpose |", "|---|---|---|"]
-    for e in sorted(exts, key=lambda x: x["name"]):
-        name = e["name"]
-        invs = []
-        for c in (e["manifest"].get("contributes") or {}).get("commands") or []:
-            if isinstance(c, dict) and c.get("command"):
-                invs.append(f"`{_ext_invocation(name, c['command'], aliases)}`")
-        purpose = cell(e["manifest"].get("description", ""))[:100]
-        rows.append(f"| `{cell(name)}` | {', '.join(invs)} | {purpose} |")
-    return "\n".join(rows)
-
-
+# The index renderer now lives in extensions.py (it is generated LOCAL state,
+# written at scan time — §5.4). These thin shims stay so out-of-extension-scope
+# callers keep resolving; gen itself no longer emits a committed index.
 def bundled_enabled():
-    """The bundled (`<skill>/ext/`) extensions that would default-enable, computed
-    with EMPTY config and env so the committed index is a pure function of the
-    repo — no local machine state, no user/project roots, no kill switches."""
+    """Bundled (`<skill>/ext/`) extensions that default-enable under EMPTY
+    config/env — a pure function of the repo (no user/project roots, no kill
+    switches). Returns (enabled, aliases)."""
     X = _ext_module()
     if X is None:
         return [], {}
@@ -545,22 +526,28 @@ def bundled_enabled():
     return enabled, aliases
 
 
+def extensions_index_body(exts, aliases=None):
+    """Delegates to extensions.extensions_index_body (the index model owner)."""
+    X = _ext_module()
+    if X is None:
+        return "_No extensions enabled._"
+    return X.extensions_index_body(exts, aliases)
+
+
 # --------------------------------------------------------------------------- #
 # Output sets
 # --------------------------------------------------------------------------- #
 def doc_table_outputs(roles):
     """(A) Committed, drift-checked doc-table splices in references/*.md.
 
-    The extensions index is committed too, but its body is computed from the
-    BUNDLED root only (empty config/env) so it is deterministic from the repo
-    alone — a fresh clone / CI reproduces it byte-for-byte (§5.4)."""
+    The extensions index is NOT here: it is generated LOCAL state written to
+    `.fab7/sdlc/extensions-index.md` at scan time by `extensions.write_index`
+    (sealed-core rule §5.4), never a committed core file — so gen.py --check
+    neither regenerates nor verifies it."""
     out = {}
-    bundled, bundled_aliases = bundled_enabled()
     for rel, marker, body in (
         ("references/commands.md", "commands-table", commands_table(roles)),
         ("references/agents.md", "roles-table", roles_table(roles)),
-        ("references/extensions-index.md", "extensions-index",
-         extensions_index_body(bundled, bundled_aliases)),
     ):
         path = os.path.join(ROOT, rel)
         if os.path.exists(path):

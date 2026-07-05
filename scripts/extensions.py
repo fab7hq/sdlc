@@ -225,12 +225,47 @@ def resolve_aliases(enabled_exts, config, core_cmds):
 
 
 # --------------------------------------------------------------------------- #
+# Capability slots (§1 corollary 3, §5.6) — a manifest may declare
+# `provides: [<slot>, ...]` (top-level, sibling to `contributes`). Core prose
+# names a *slot* ("the enabled discovery provider"), never a member; the filled
+# slot is resolved from enabled manifests at scan time. Contested slots behave
+# exactly like contested aliases (§4.3): granted to nobody, surfaced in the scan.
+# --------------------------------------------------------------------------- #
+def resolve_slots(enabled_exts):
+    """Return (slots, contested). slots: {slot: ext_name} for uncontested; a
+    slot two+ enabled extensions declare goes to nobody and lands in contested
+    [(slot, [ext_names])]. A malformed `provides` (not a list, or non-string
+    entries) is ignored, never fatal — the scanner must not crash on a
+    fat-fingered manifest (`provides` shape is not yet validator-enforced)."""
+    requests = {}
+    for e in enabled_exts:
+        provides = e["manifest"].get("provides")
+        if not isinstance(provides, list):  # scalar/None/dict -> no slots (never iterate a string char-by-char)
+            continue
+        for slot in provides:
+            if not isinstance(slot, str) or not slot:
+                continue
+            owners = requests.setdefault(slot, [])
+            if e["name"] not in owners:  # distinct EXTENSIONS, not entries
+                owners.append(e["name"])
+    slots, contested = {}, []
+    for slot, owners in requests.items():
+        if len(owners) == 1:
+            slots[slot] = owners[0]
+        else:
+            contested.append((slot, sorted(owners)))
+    return slots, contested
+
+
+# --------------------------------------------------------------------------- #
 # Resolver (§4.4)
 # --------------------------------------------------------------------------- #
 class Resolver:
-    def __init__(self, enabled_exts, aliases):
+    def __init__(self, enabled_exts, aliases, slots=None):
+        self._enabled = list(enabled_exts)
         self._by_name = {e["name"]: e for e in enabled_exts}
         self._aliases = dict(aliases or {})
+        self._slots = dict(slots or {})
         self._commands, self._artifact_types = {}, {}
         for e in enabled_exts:
             contributes = e["manifest"].get("contributes") or {}
@@ -269,6 +304,173 @@ class Resolver:
 
     def commands(self):
         return [self._cmd_result(e, c) for e, c in self._commands.values()]
+
+    def resolve_slot(self, slot):
+        """The enabled extension filling capability slot `slot`, with the
+        commands it contributes — or None if the slot is empty or contested.
+        Lets core prose ask for "the enabled discovery provider" by slot name."""
+        owner = self._slots.get(slot)
+        if not owner:
+            return None
+        cmds = [self._cmd_result(e, c) for (e, c) in self._commands.values()
+                if e["name"] == owner]
+        return {"slot": slot, "ext": owner, "commands": cmds}
+
+    def strengthens_for_gate(self, gate):
+        """Every enabled extension's `strengthens` check bound to `gate`, with
+        {ext} expanded to an absolute path. Lets a core gate-check task run "the
+        enabled strengthening checks for G2_SCOPE" without naming an extension
+        (§5.6). Extension-name order for deterministic execution (§5.5)."""
+        out = []
+        for e in sorted(self._enabled, key=lambda x: x["name"]):
+            for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
+                if isinstance(s, dict) and s.get("gate") == gate and s.get("check"):
+                    out.append({"ext": e["name"], "gate": gate,
+                                "evidence": s.get("evidence", ""),
+                                "check": self.expand(e, s["check"])})
+        return out
+
+    def strengthens_inputs(self, slot):
+        """Every enabled extension's `strengthens` entry that fills core's
+        optional evidence input `slot` (e.g. blast-radius), {ext}-expanded (§5.6)."""
+        out = []
+        for e in sorted(self._enabled, key=lambda x: x["name"]):
+            for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
+                if isinstance(s, dict) and s.get("input") == slot and s.get("command"):
+                    out.append({"ext": e["name"], "input": slot,
+                                "command": self.expand(e, s["command"])})
+        return out
+
+
+# --------------------------------------------------------------------------- #
+# Points registry (docs/architecture.md §6 "The points registry", §7 catalog) —
+# the machine-readable socket API. `extensions.py points` enumerates every core
+# decoration point as one row so an author discovers what they may touch by
+# querying core, not by reading 700 lines of prose. Generated at call time from
+# the sources of truth that already exist (personas from the registry, gates
+# from the SKILL.md gate table, checklists from checklists/) plus the one
+# declared slot list below — never a committed data file, so registry output and
+# its sources cannot drift.
+#
+# Sealed core gets STRONGER here: core enumerates its own SOCKETS (mechanism),
+# never a member extension. Removing a socket or tightening a mode is a breaking
+# core change (NFR-7), versioned by core VERSION; `points` carries a schema
+# version so a consumer can pin it.
+# --------------------------------------------------------------------------- #
+POINTS_SCHEMA_VERSION = 1
+
+# The one declared core slot list (STORY-011 AC2): capability slots + dormant
+# evidence slots, in one place. Adding a slot is a core change; filling one is
+# userland. Arity `one` => exclusive, contested-to-nobody (§4.3 / §7 evidence);
+# `blast-radius` is the single-arity evidence slot — two competing blast-radius
+# numbers are worse than none. The slot rename risk.fan_in -> blast-radius was
+# RULED by brian 2026-07-06 (hard rename, no legacy alias; a manifest still
+# declaring the old key surfaces via unknown_evidence_inputs() in the scan).
+CORE_SLOTS = {
+    "discovery-provider":   {"kind": "slot",     "mode": "fill",    "exclusivity": "exclusive", "polarity": "fail-open", "min_tier": "1", "arity": "one"},
+    "blast-radius":         {"kind": "evidence", "mode": "provide", "exclusivity": "exclusive", "polarity": "fail-open", "min_tier": "1", "arity": "one"},
+    "lessons.graph_anchor": {"kind": "evidence", "mode": "provide", "exclusivity": "additive",  "polarity": "fail-open", "min_tier": "1", "arity": "many"},
+}
+
+# Kind-level sockets for the enumerable core component kinds (§7 catalog): the
+# decoration mode(s) each kind accepts + its algebra facets. persona carries two
+# modes at two tiers (add-command T1, add-knowledge T0 -> "1 / 0").
+_KIND_SOCKETS = {
+    "persona":   {"modes": ["add-command", "add-knowledge"], "exclusivity": "additive", "polarity": "",            "min_tier": "1 / 0", "arity": "many"},
+    "gate":      {"modes": ["strengthen"],                   "exclusivity": "additive", "polarity": "fail-closed", "min_tier": "1",     "arity": "many"},
+    "checklist": {"modes": ["append-items"],                 "exclusivity": "additive", "polarity": "",            "min_tier": "0",     "arity": "many"},
+}
+
+# Sockets with exactly one address (§7): the artifact-type registration socket
+# and the risk-rubric rule socket. Instances are namespaced <ext>:<...>.
+_SINGLETON_SOCKETS = {
+    "artifact:*":         {"modes": ["register-type"],   "exclusivity": "additive", "polarity": "", "min_tier": "1", "arity": "many"},
+    "config:risk-rubric": {"modes": ["contribute-rule"], "exclusivity": "additive", "polarity": "", "min_tier": "1", "arity": "many"},
+}
+
+
+def known_evidence_slots():
+    """Evidence-input slot keys core declares (the domain of `strengthens.input`)."""
+    return {n for n, s in CORE_SLOTS.items() if s["kind"] == "evidence"}
+
+
+def unknown_evidence_inputs(enabled_exts):
+    """(ext_name, key) for every `strengthens.input` an enabled manifest declares
+    that is NOT a known core evidence slot — surfaces a legacy or typo'd key
+    (e.g. the pre-2026-07-06 `risk.fan_in`) clearly in the scan report. This is a
+    report, not a rejection: registry-checked validation is STORY-013 (FR-3)."""
+    known = known_evidence_slots()
+    out = []
+    for e in enabled_exts:
+        for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
+            if isinstance(s, dict) and s.get("input") and s["input"] not in known:
+                out.append((e["name"], s["input"]))
+    return out
+
+
+def _persona_addresses():
+    data = va.load_data(va.REGISTRY) or {}
+    return [f"persona:{k}" for k in sorted((data.get("roles") or {}).keys())]
+
+
+def _gate_ids():
+    """Gate ids = the SKILL.md gate-table set (constitution). config/policy.yaml
+    supplies each gate's quality bar (e.g. skills_trust), not the id list, so the
+    enumerable id source is the gate table."""
+    ids = []
+    try:
+        with open(os.path.join(SKILL_ROOT, "SKILL.md"), encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"\|\s*`(G[0-9A-Za-z_]+)`\s*\|", line)
+                if m and m.group(1) not in ids:
+                    ids.append(m.group(1))
+    except (OSError, UnicodeError):  # missing or non-UTF-8 core file -> degrade, never crash points
+        pass
+    return ids
+
+
+def _checklist_ids():
+    d = os.path.join(SKILL_ROOT, "checklists")
+    if not os.path.isdir(d):
+        return []
+    return [re.sub(r"-checklist$", "", f[:-3]) for f in sorted(os.listdir(d)) if f.endswith(".md")]
+
+
+def points_rows():
+    """Every core socket as one row (§6), in a deterministic order: personas,
+    gates, checklists, capability slots, evidence slots, then singleton sockets."""
+    rows = []
+
+    def add(address, spec):
+        rows.append({
+            "address": address,
+            "modes": list(spec["modes"]) if "modes" in spec else [spec["mode"]],
+            "exclusivity": spec["exclusivity"],
+            "polarity": spec["polarity"] or None,
+            "min_tier": spec["min_tier"],
+            "arity": spec["arity"],
+        })
+
+    for a in _persona_addresses():
+        add(a, _KIND_SOCKETS["persona"])
+    for g in _gate_ids():
+        add(f"gate:{g}", _KIND_SOCKETS["gate"])
+    for c in _checklist_ids():
+        add(f"checklist:{c}", _KIND_SOCKETS["checklist"])
+    for name, spec in CORE_SLOTS.items():
+        if spec["kind"] == "slot":
+            add(f"slot:{name}", spec)
+    for name, spec in CORE_SLOTS.items():
+        if spec["kind"] == "evidence":
+            add(f"evidence:{name}", spec)
+    for address, spec in _SINGLETON_SOCKETS.items():
+        add(address, spec)
+    return rows
+
+
+def points_registry():
+    """The socket registry with its schema version (registry-as-API, NFR-7)."""
+    return {"schema_version": POINTS_SCHEMA_VERSION, "sockets": points_rows()}
 
 
 # --------------------------------------------------------------------------- #
@@ -351,7 +553,76 @@ def _dump_min(config, path):
 
 
 # --------------------------------------------------------------------------- #
-# Top-level: scan -> enable -> aliases -> resolver
+# Extensions index — GENERATED LOCAL STATE (§5.4, sealed-core rule).
+#
+# One row per enabled extension (name, command invocations, purpose). Ada reads
+# it at G0_PRECHECK to learn which extension commands exist without any core
+# prose changing. It is written under `.fab7/sdlc/` alongside `extensions.yaml`
+# at scan/enable time — NOT a committed core file (a committed index made core
+# churn with every bundled extension). Deterministic across clones: no absolute
+# paths, sorted by name.
+# --------------------------------------------------------------------------- #
+def index_path(project_root=None):
+    pr = os.path.abspath(project_root or _find_project_root())
+    return os.path.join(pr, ".fab7/sdlc", "extensions-index.md")
+
+
+def _cell(text):
+    """Escape a value for a markdown table cell."""
+    return str(text or "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _ext_invocation(name, command, aliases):
+    return f"/fab7-sdlc:{command}" if aliases.get(command) == name else f"/fab7-sdlc:{name}:{command}"
+
+
+def extensions_index_body(exts, aliases=None):
+    """The index table body: one row per enabled extension. No absolute paths so
+    it is deterministic across clones (§5.4)."""
+    aliases = aliases or {}
+    if not exts:
+        return "_No extensions enabled._"
+    rows = ["| Extension | Commands | Purpose |", "|---|---|---|"]
+    for e in sorted(exts, key=lambda x: x["name"]):
+        name = e["name"]
+        invs = []
+        for c in (e["manifest"].get("contributes") or {}).get("commands") or []:
+            if isinstance(c, dict) and c.get("command"):
+                invs.append(f"`{_ext_invocation(name, c['command'], aliases)}`")
+        purpose = _cell(e["manifest"].get("description", ""))[:100]
+        rows.append(f"| `{_cell(name)}` | {', '.join(invs)} | {purpose} |")
+    return "\n".join(rows)
+
+
+_INDEX_HEADER = (
+    "# Extensions Index (generated local state — do not edit or commit)\n\n"
+    "Machine-generated roster of the extensions **enabled for this project** —\n"
+    "the one place Ada consults at `G0_PRECHECK` to learn which extension commands\n"
+    "exist without any core prose changing. Rewritten on every scan/enable\n"
+    "(`scripts/extensions.py`); lives under `.fab7/sdlc/` (run state), never committed.\n\n"
+)
+
+
+def write_index(report, project_root=None):
+    """Write the extensions index to `.fab7/sdlc/extensions-index.md`. No-op
+    (returns None) when `.fab7/sdlc/` does not exist yet (pre-init): the index is
+    run state, and a consumer treats its absence as "no roster — scan directly".
+    Atomic (write-temp + rename). Returns the path written, or None."""
+    pr = os.path.abspath(project_root or _find_project_root())
+    d = os.path.join(pr, ".fab7/sdlc")
+    if not os.path.isdir(d):
+        return None
+    content = _INDEX_HEADER + extensions_index_body(report["enabled"], report.get("aliases")) + "\n"
+    p = index_path(pr)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(content)
+    os.replace(tmp, p)
+    return p
+
+
+# --------------------------------------------------------------------------- #
+# Top-level: scan -> enable -> aliases -> slots -> resolver
 # --------------------------------------------------------------------------- #
 def load(project_root=None, roots=None, persist=True, env=None):
     pr = os.path.abspath(project_root or _find_project_root())
@@ -360,13 +631,18 @@ def load(project_root=None, roots=None, persist=True, env=None):
     exts = apply_enablement(scan(roots), config, env)
     enabled = [e for e in exts if e["enabled"]]
     aliases, contested, denies, changed = resolve_aliases(enabled, config, core_command_names())
+    slots, contested_slots = resolve_slots(enabled)
     if persist and changed:
         config.setdefault("version", 1)
         config["aliases"] = aliases
         save_config(config, pr)
     report = {"all": exts, "enabled": enabled, "aliases": aliases,
-              "contested": contested, "denies": denies}
-    return Resolver(enabled, aliases), report
+              "contested": contested, "denies": denies,
+              "slots": slots, "contested_slots": contested_slots,
+              "unknown_inputs": unknown_evidence_inputs(enabled)}
+    if persist:  # index is regenerated local state — refresh it on every scan
+        write_index(report, pr)
+    return Resolver(enabled, aliases, slots), report
 
 
 # --------------------------------------------------------------------------- #
@@ -513,6 +789,7 @@ def enable(name, project_root=None, decided_by=None, answers=None, roots=None):
         _record_trust(config, name, decided_by)      # human-visible provenance (may be committed)
         record_local_trust(pr, name, decided_by)     # AUTHORITATIVE, non-committed (dispatcher reads this)
     save_config(config, pr)
+    load(pr, roots=roots, persist=True)   # refresh the generated index to reflect this enable (§5.4)
     return ext, results
 
 
@@ -527,6 +804,7 @@ def disable(name, project_root=None, roots=None):
         config.setdefault("disabled", []).append(name)
     config["enabled"] = [e for e in (config.get("enabled") or []) if e != name]
     save_config(config, pr)
+    load(pr, roots=roots, persist=True)   # refresh the generated index to reflect this disable (§5.4)
     return teardown
 
 
@@ -539,9 +817,16 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan", help="scan roots and report enabled/disabled with reasons")
     sub.add_parser("list", help="list enabled extensions")
-    rz = sub.add_parser("resolve", help="resolve a command or artifact type")
-    rz.add_argument("kind", choices=["command", "artifact-type"])
-    rz.add_argument("name")
+    rz = sub.add_parser("resolve", help="resolve a command, artifact type, or capability slot")
+    rz.add_argument("kind", nargs="?", choices=["command", "artifact-type"])
+    rz.add_argument("name", nargs="?")
+    rz.add_argument("--slot", help="resolve the enabled extension filling a capability slot")
+    st = sub.add_parser("strengthens",
+                        help="list enabled extensions' strengthening checks for a gate or input slot")
+    st.add_argument("--gate", help="gate id, e.g. G2_SCOPE")
+    st.add_argument("--input", dest="input_slot", help="evidence input slot, e.g. blast-radius")
+    sub.add_parser("points", help="the socket registry: every core decoration point as one row"
+                   ).add_argument("--json", action="store_true")
     en = sub.add_parser("enable", help="enable an extension and run its setup")
     en.add_argument("name"); en.add_argument("--by", help="human recording the trust decision")
     en.add_argument("--set", action="append", metavar="k=v", help="answer a setup question (repeatable)")
@@ -563,18 +848,77 @@ def main(argv=None):
                   f".fab7/sdlc/extensions.yaml aliases:", file=sys.stderr)
         for flat, name, why in report["denies"]:
             print(f"  alias '{flat}' denied to {name} ({why})", file=sys.stderr)
+        for slot, owner in sorted(report["slots"].items()):
+            print(f"  slot '{slot}' -> {owner}")
+        for slot, names in report["contested_slots"]:
+            print(f"  slot '{slot}' contested ({', '.join(names)}) — granted to nobody; "
+                  f"resolve by disabling all but one provider", file=sys.stderr)
+        for ext_name, key in report.get("unknown_inputs", []):
+            print(f"  evidence input '{key}' (declared by {ext_name}) is not a known core "
+                  f"slot — known: {', '.join(sorted(known_evidence_slots()))}", file=sys.stderr)
         return 0
     if args.cmd == "list":
         for e in report["enabled"]:
             print(f"{e['name']}\t{e['root_kind']}\t{e['path']}")
         return 0
     if args.cmd == "resolve":
+        if args.slot:
+            r = resolver.resolve_slot(args.slot)
+            if r is None:
+                print(f"no enabled extension fills slot {args.slot!r} (empty or contested)",
+                      file=sys.stderr)
+                return 1
+            print(json.dumps(r))
+            return 0
+        if not args.kind or not args.name:
+            print("error: resolve needs '<kind> <name>' or --slot <slot>", file=sys.stderr)
+            return 2
         r = (resolver.resolve_command(args.name) if args.kind == "command"
              else resolver.resolve_artifact_type(args.name))
         if r is None:
             print(f"no extension resolves {args.kind} {args.name!r} (core-owned or unknown)", file=sys.stderr)
             return 1
         print(json.dumps(r))
+        return 0
+    if args.cmd == "strengthens":
+        if args.gate:
+            out = resolver.strengthens_for_gate(args.gate)
+        elif args.input_slot:
+            out = resolver.strengthens_inputs(args.input_slot)
+        else:
+            print("error: strengthens needs --gate <G> or --input <slot>", file=sys.stderr)
+            return 2
+        print(json.dumps(out))
+        return 0
+    if args.cmd == "points":
+        reg = points_registry()
+        if args.json:
+            print(json.dumps(reg, indent=2))
+            return 0
+        rows = reg["sockets"]
+        print(f"# points registry — schema v{reg['schema_version']}: every core socket as "
+              f"one row (sockets are core API; removing one or tightening a mode is a "
+              f"breaking core change, versioned by core VERSION)")
+        hdr = ("kind:id", "modes", "exclusivity", "polarity", "min_tier", "arity")
+
+        def modes(r):
+            return ", ".join(r["modes"])
+
+        def pol(r):
+            return r["polarity"] or "—"
+        w = [max(len(hdr[0]), *(len(r["address"]) for r in rows)),
+             max(len(hdr[1]), *(len(modes(r)) for r in rows)),
+             max(len(hdr[2]), *(len(r["exclusivity"]) for r in rows)),
+             max(len(hdr[3]), *(len(pol(r)) for r in rows)),
+             max(len(hdr[4]), *(len(str(r["min_tier"])) for r in rows)),
+             max(len(hdr[5]), *(len(r["arity"]) for r in rows))]
+
+        def line(cols):
+            return "  ".join(str(c).ljust(width) for c, width in zip(cols, w))
+        print(line(hdr))
+        for r in rows:
+            print(line((r["address"], modes(r), r["exclusivity"], pol(r),
+                        r["min_tier"], r["arity"])))
         return 0
     if args.cmd == "enable":
         answers = dict(kv.split("=", 1) for kv in (args.set or []) if "=" in kv)

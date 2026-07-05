@@ -16,7 +16,7 @@ If the runtime exposes the `security-review` skill, invoke it as the engine to s
 ## Inputs
 
 - The diff under review and the surrounding files the flows touch
-- Optional: when the `code-graph` extension is enabled, `python3 {ext}/scripts/graph.py blast-radius <changed paths>` traces which callers reach a changed symbol — use it to follow untrusted input toward sensitive sinks across files
+- Optional: if an enabled extension contributes a blast-radius command (`python3 scripts/extensions.py strengthens --input blast-radius` lists it, `{ext}` already expanded), use it to trace which callers reach a changed symbol — follow untrusted input toward sensitive sinks across files
 - The trust boundaries and required invariants from `threat-model` (`.fab7/sdlc/reviews/<id>.threat.md`) if available
 - The sensitive-data map for the affected surface
 

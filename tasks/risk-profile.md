@@ -25,7 +25,7 @@ Score the risks a story carries on a probability x impact basis so review effort
 
 1. Read the story, its acceptance criteria, and the diff. Note every high-risk trigger present.
 2. Enumerate discrete risks across categories: technical, security, performance, data, operational, and business.
-3. For each risk, score **probability** (1 low, 2 medium, 3 high) and **impact** (1 minor, 2 degraded, 3 severe). When the `code-graph` extension is enabled, use `python3 {ext}/scripts/graph.py blast-radius <changed paths>` (it fills core's `risk.fan_in` evidence slot, §5.6) as **impact evidence**: a change whose blast radius reaches many callers or a central symbol scores higher impact than a leaf change. Cite the node/caller counts.
+3. For each risk, score **probability** (1 low, 2 medium, 3 high) and **impact** (1 minor, 2 degraded, 3 severe). When an enabled extension fills core's `blast-radius` evidence slot (query `python3 scripts/extensions.py strengthens --input blast-radius`; the returned command has `{ext}` expanded — pass it your changed paths), use its blast-radius output as **impact evidence**: a change whose blast radius reaches many callers or a central symbol scores higher impact than a leaf change. Cite the node/caller counts.
 4. Compute `score = probability x impact` (1–9) per risk and sort descending.
 5. Apply the band: any risk `>= 9` -> **FAIL**; any risk `>= 6` -> **CONCERNS**; otherwise the profile is clean.
 6. For each scored risk, record a concrete mitigation or test focus the reviewer/builder must cover; flag any residual risk that only a human can accept. **(elicit: true for any risk acceptance only a human can make)**

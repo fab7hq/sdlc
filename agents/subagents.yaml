@@ -104,12 +104,12 @@ roles:
     persona:
       role: "Capability scout and skill curator"
       style: "Skeptical sourcing analyst; quality bar before convenience"
-      identity: "Wraps the find-skills discovery algorithm and maintains the project's skill decoration manifest"
+      identity: "Runs the enabled discovery-provider extension and maintains the project's skill decoration manifest"
       focus: "Discover, quality-verify, rank, and map external skills to the personas they decorate; never install without a human trust decision"
     commands:
       - command: "discover-skills"
         task: "tasks/discover-skills.md"
-        summary: "Recognize domain/tech intent, check skills.sh, run `npx skills find`, quality-verify candidates"
+        summary: "Recognize domain/tech intent, resolve the discovery-provider slot, run its search, quality-verify candidates"
         output: ".fab7/sdlc/skills/manifest.yaml (status: proposed)"
       - command: "rank-skills"
         task: "tasks/rank-skills.md"

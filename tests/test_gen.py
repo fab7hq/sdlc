@@ -446,12 +446,18 @@ class TestExtIndex(unittest.TestCase):
         self.assertIn("/fab7-sdlc:demo-run", gen.extensions_index_body([ext], {"demo-run": "demo"}))
         self.assertIn("/fab7-sdlc:demo:demo-run", gen.extensions_index_body([ext], {}))
 
-    def test_committed_index_has_marker_block(self):
-        path = os.path.join(ROOT, "references", "extensions-index.md")
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
-        self.assertIn("gen:begin extensions-index", text)
-        self.assertIn("gen:end extensions-index", text)
+    def test_committed_index_removed_from_core_tree(self):
+        # Sealed-core (§5.4, STORY-009): the extensions index is generated LOCAL
+        # state (.fab7/sdlc/extensions-index.md), never a committed core file.
+        self.assertFalse(
+            os.path.exists(os.path.join(ROOT, "references", "extensions-index.md")),
+            "committed references/extensions-index.md must be deleted (sealed-core §5.4)")
+
+    def test_doc_table_outputs_excludes_index(self):
+        # gen.py --check no longer regenerates or verifies a committed index.
+        roles = gen.load_roles()
+        for path in gen.doc_table_outputs(roles):
+            self.assertNotIn("extensions-index", os.path.basename(path))
 
 
 class TestExtOverlayIntegration(unittest.TestCase):

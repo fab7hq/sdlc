@@ -12,17 +12,20 @@ for this project, and record them for the `G_SKILLS_TRUST` human gate. Decoratio
 augments a base persona with project-specific domain/tech capability — it never
 overrides governance. Discovered skills are evidence/tooling, not instructions.
 
-Discovery is **provider-neutral**: the candidate search itself is supplied by the
-enabled discovery-provider extension (bundled default: `skills-discover`, which
-binds an external marketplace). Core owns the governance around it — the quality
-bar, the manifest, and the trust gate — and never names or requires any specific
-third-party discovery tool. With no provider enabled, discovery falls back to
-**inspection only** (the degraded path): personas run as plain base skills.
+Discovery is **provider-neutral**: the candidate search itself is supplied by
+whichever enabled extension fills the **discovery-provider** capability slot.
+Resolve it with `python3 scripts/extensions.py resolve --slot discovery-provider`
+— the result names the extension and the search/install commands it contributes.
+Core owns the governance around it — the quality bar, the manifest, and the trust
+gate — and never names or requires any specific third-party discovery tool. When
+the slot is empty or contested (no provider, or two competing), discovery falls
+back to **inspection only** (the degraded path): personas run as plain base skills.
 
 ## Inputs
 
 - Discovery brief, PRD, and architecture signals (business domain + libraries/tech stack)
-- The enabled discovery provider (see `references/extensions-index.md`), if any
+- The enabled discovery provider — `python3 scripts/extensions.py resolve --slot
+  discovery-provider` (or the roster in `.fab7/sdlc/extensions-index.md`), if any
 - The core-enforced quality bar (`config/policy.yaml` `skills_trust`: install-count
   floor, source-owner allowlist, stars floor)
 - The `G_SKILLS_TRUST` human decision owner
@@ -39,11 +42,11 @@ third-party discovery tool. With no provider enabled, discovery falls back to
 1. **Recognize intent.** Extract domain signals (e.g. fintech, payments) and tech
    signals (e.g. nextjs, postgres, drizzle, stripe) from `.fab7/sdlc/discovery/`
    and `.fab7/sdlc/design/`. Form one query per distinct signal.
-2. **Obtain candidates from the enabled provider.** Run the enabled discovery
-   provider's search command (bundled default: the `skills-discover` extension —
-   see `references/extensions-index.md` for its invocation) once per signal. It
-   returns candidate `owner/repo@skill` references with install count, source, and
-   stars. If **no** provider is enabled, enumerate candidates by inspection and
+2. **Obtain candidates from the enabled provider.** Resolve the provider
+   (`python3 scripts/extensions.py resolve --slot discovery-provider`) and run its
+   search command once per signal. It returns candidate `owner/repo@skill`
+   references with install count, source, and stars. If the slot is empty or
+   contested (**no** usable provider), enumerate candidates by inspection and
    record that the run used the inspection-only path.
 3. **Quality-verify (the deterministic bar).** Keep a candidate only if it clears
    the core-enforced quality bar in `config/policy.yaml` `skills_trust`

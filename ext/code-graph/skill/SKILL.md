@@ -28,8 +28,8 @@ core's; the canonical `code-graph:` forms above always work.)
 - **`G2_SCOPE` blast-radius disjointness.** Two stories editing different
   directories still collide if one defines a symbol the other calls —
   `graph.py disjoint --a … --b …` sees what path prefixes cannot.
-- **`risk.fan_in`.** `graph.py blast-radius <paths>` fills the dormant fan-in
-  evidence slot: how far a change reaches.
+- **`blast-radius`.** `graph.py blast-radius <paths>` fills the dormant
+  blast-radius evidence slot: how far a change reaches.
 
 ## Engine
 
@@ -45,3 +45,30 @@ per-repo.
 - `.fab7/sdlc/x/code-graph/index.json` / `manifest.yaml` — the normalized index.
 - `.fab7/sdlc/x/code-graph/seams.yaml` — proposed/confirmed seams
   (`code-graph:seams`, validated by `{ext}/scripts/validate_seams.py`).
+
+### Seams Manifest template
+
+Output of `discover-seams`: cross-repo connections that live in no AST (shared
+DB tables, request-path strings, queue topics, RPC stubs). A seam becomes a
+governing invariant only on human confirmation — `confirmed` requires a recorded
+`trust_decision.decided_by` (the `G_SKILLS_TRUST` pattern), enforced by
+`{ext}/scripts/validate_seams.py`. Every seam cites the concrete evidence it was
+inferred from.
+
+```yaml
+version: 1
+discovered_at: "YYYY-MM-DDTHH:MM:SSZ"
+seams:
+  - id: "verdict-enum"
+    kind: "shared-db"        # shared-db | http | grpc | pubsub | websocket | other
+    endpoints: ["core/Verdict", "backend/VerdictEnum"]
+    evidence:                # non-empty; file:line or table/route citations only
+      - "core/verdict.go:12 defines Verdict (ALLOW=0..HALT=4)"
+      - "backend/verdict.enum.ts:3 defines VerdictEnum with the same integers"
+    status: "proposed"       # proposed | confirmed | rejected
+    trust_decision:
+      decided_by: null       # named human; required before confirmed
+      decided_at: null
+      rationale: null
+    invariant: null          # filled on confirmation; mirrored to memory/invariants.yaml
+```

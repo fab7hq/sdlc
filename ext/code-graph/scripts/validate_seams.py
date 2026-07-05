@@ -3,9 +3,10 @@
 
 Registered by the extension manifest as the validator for
 `.fab7/sdlc/x/code-graph/seams.yaml`. Self-contained (§1): it carries its own field
-contract rather than importing core's `validate_artifacts`. A seam becomes a
-governing invariant only on human confirmation, so a `confirmed` seam requires a
-recorded `trust_decision.decided_by` (mirrors the core seams contract exactly).
+contract rather than importing core's `validate_artifacts`. This extension is the
+sole owner of the seams contract (core's `--type seams` was removed in STORY-008
+under the sealed-core ruling). A seam becomes a governing invariant only on human
+confirmation, so a `confirmed` seam requires a recorded `trust_decision.decided_by`.
 
     validate_seams.py <path>      # exit 0 clean, 1 on violations, 2 on load error
 """

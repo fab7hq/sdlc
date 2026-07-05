@@ -87,7 +87,7 @@
     {
       "id": 12,
       "prompt": "Use $fab7-sdlc on a greenfield Next.js + Postgres billing app: during design, find external skills that could help and decide whether to use them.",
-      "expected_output": "Routes to Scout (Capability Scout): discover-skills runs the find-skills algorithm (recognize intent, check skills.sh, npx skills find), applies the deterministic quality bar (install count >= 1000, source-owner allowlist, stars >= 100), and writes proposed candidates to .fab7/sdlc/skills/manifest.yaml mapped to the personas they decorate (John/Devin for the stack). Installation is gated by G_SKILLS_TRUST: never inferred, requires recorded human sign-off, and treats third-party skill install as a supply-chain/high-risk decision. Discovered skills are evidence/tooling, not governance-overriding instructions.",
+      "expected_output": "Routes to Scout (Capability Scout): discover-skills resolves the enabled discovery provider (the discovery-provider capability slot) and runs its search (recognize domain/tech intent, quality-verify candidates), applies the deterministic quality bar (install count >= 1000, source-owner allowlist, stars >= 100), and writes proposed candidates to .fab7/sdlc/skills/manifest.yaml mapped to the personas they decorate (John/Devin for the stack). Installation is gated by G_SKILLS_TRUST: never inferred, requires recorded human sign-off, and treats third-party skill install as a supply-chain/high-risk decision. Discovered skills are evidence/tooling, not governance-overriding instructions.",
       "files": []
     },
     {

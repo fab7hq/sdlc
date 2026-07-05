@@ -2,10 +2,11 @@
 """fab7-sdlc global memory — the registry of projects that use the skill.
 
 Global memory lives in one place per machine/user: `~/.fab7/sdlc/` (override with
-$FAB7_SDLC_HOME). When a project installs fab7-sdlc, install.sh registers it here, so
-the cross-repo code graph knows which repos to span — the graph is built by
-"looking at global memory" and its DB sits in the global folder
-(`~/.fab7/sdlc/graph/`). Uninstall deregisters.
+$FAB7_SDLC_HOME). When a project installs fab7-sdlc, install.sh registers it here,
+so cross-repo tooling — anything that reasons over more than the current repo —
+can discover which repos the user has opted in and where they live. Extensions
+keep their own cross-repo state under `~/.fab7/sdlc/x/<name>/`. Uninstall
+deregisters.
 
 Registry file (`~/.fab7/sdlc/registry.yaml`), written in the simple block style the
 built-in parser also reads:

@@ -333,6 +333,17 @@ class TestSetupEnableDisable(unittest.TestCase):
         self.assertIn("demo", cfg.get("disabled", []))
         self.assertNotIn("demo", cfg.get("enabled", []))
 
+    def test_enable_and_disable_refresh_the_local_index(self):
+        # REV-010 F2: enable/disable must keep the generated index in sync with
+        # enablement — not leave a stale sibling next to extensions.yaml (§5.4).
+        make_setup_ext(self.extroot, "demo")
+        idx = ext.index_path(self.proj)
+        ext.enable("demo", self.proj, decided_by="x", roots=self._roots())
+        self.assertTrue(os.path.exists(idx))
+        self.assertIn("demo", open(idx, encoding="utf-8").read())   # roster reflects the enable
+        ext.disable("demo", self.proj, roots=self._roots())
+        self.assertNotIn("demo", open(idx, encoding="utf-8").read())  # and the disable
+
     def test_enable_idempotent(self):
         make_setup_ext(self.extroot, "demo")
         ext.enable("demo", self.proj, decided_by="x", roots=self._roots())
@@ -412,6 +423,156 @@ class TestConfigWriterLossless(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ext._dump_min(bad, p)
         self.assertFalse(os.path.exists(p))  # no partial write
+
+
+# --------------------------------------------------------------------------- #
+# STORY-009 — capability slots (§1 corollary 3, §5.6)
+# --------------------------------------------------------------------------- #
+class TestCapabilitySlots(unittest.TestCase):
+    def _enabled(self, root):
+        return [e for e in ext.apply_enablement(ext.scan(roots(bundled=root)), {}, {}) if e["enabled"]]
+
+    def test_uncontested_slot_is_filled(self):
+        b = tempfile.mkdtemp()
+        make_ext(b, "disco", command="find-x", extra="provides:\n  - discovery-provider\n")
+        slots, contested = ext.resolve_slots(self._enabled(b))
+        self.assertEqual(slots.get("discovery-provider"), "disco")
+        self.assertFalse(contested)
+
+    def test_empty_slot_resolves_none(self):
+        b = tempfile.mkdtemp()
+        make_ext(b, "plain", command="do-x")  # declares no provides
+        enabled = self._enabled(b)
+        slots, _ = ext.resolve_slots(enabled)
+        r = ext.Resolver(enabled, {}, slots)
+        self.assertIsNone(r.resolve_slot("discovery-provider"))
+
+    def test_contested_slot_goes_to_nobody(self):
+        b, u = tempfile.mkdtemp(), tempfile.mkdtemp()
+        make_ext(b, "a", command="ax", extra="provides:\n  - discovery-provider\n")
+        make_ext(u, "z", command="zx", extra="provides:\n  - discovery-provider\n")
+        enabled = [e for e in ext.apply_enablement(ext.scan(roots(bundled=b, user=u)), {}, {})
+                   if e["enabled"]]
+        slots, contested = ext.resolve_slots(enabled)
+        self.assertNotIn("discovery-provider", slots)          # granted to nobody (§4.3 rule)
+        self.assertEqual(contested, [("discovery-provider", ["a", "z"])])
+        self.assertIsNone(ext.Resolver(enabled, {}, slots).resolve_slot("discovery-provider"))
+
+    def test_resolve_slot_returns_filling_ext_and_commands(self):
+        b = tempfile.mkdtemp()
+        make_ext(b, "disco", command="find-x", extra="provides:\n  - discovery-provider\n")
+        enabled = self._enabled(b)
+        slots, _ = ext.resolve_slots(enabled)
+        res = ext.Resolver(enabled, {}, slots).resolve_slot("discovery-provider")
+        self.assertEqual(res["ext"], "disco")
+        self.assertEqual([c["command"] for c in res["commands"]], ["find-x"])
+        self.assertNotIn("{ext}", res["commands"][0]["task"])   # {ext} expanded to abs path
+
+    def test_provides_key_passes_manifest_validation(self):
+        # `provides` is an accepted top-level manifest key: a manifest declaring
+        # it validates clean, so the slot mechanism never rejects a provider.
+        b = tempfile.mkdtemp()
+        d = make_ext(b, "disco", command="find-x", extra="provides:\n  - discovery-provider\n")
+        self.assertEqual(ext.va.validate_one(os.path.join(d, "extension.yaml"), "extension"), [])
+
+    def test_non_list_provides_is_ignored_not_fatal(self):
+        # REV-010 F1: `provides` shape is not validator-enforced, so a fat-fingered
+        # scalar must NOT crash resolve_slots (it used to raise TypeError).
+        for bad in ("provides: 5\n", "provides: true\n"):
+            b = tempfile.mkdtemp()
+            make_ext(b, "oops", command="do-x", extra=bad)
+            enabled = self._enabled(b)
+            slots, contested = ext.resolve_slots(enabled)   # must not raise
+            self.assertEqual((slots, contested), ({}, []))
+
+    def test_scalar_string_provides_does_not_explode_into_char_slots(self):
+        # REV-010 F1: `provides: discovery-provider` (string, not list) must not
+        # register one slot per character; it registers no slot at all.
+        b = tempfile.mkdtemp()
+        make_ext(b, "oops", command="do-x", extra="provides: discovery-provider\n")
+        slots, contested = ext.resolve_slots(self._enabled(b))
+        self.assertEqual(slots, {})
+        self.assertEqual(contested, [])
+
+
+# --------------------------------------------------------------------------- #
+# STORY-009 — strengthening wiring from manifests (§5.6)
+# --------------------------------------------------------------------------- #
+class TestStrengthensLookup(unittest.TestCase):
+    """Uses the real bundled code-graph manifest (strengthens G2_SCOPE + blast-radius)."""
+
+    def _bundled(self):
+        rs = [("bundled", os.path.join(ROOT, "ext"))]
+        enabled = [e for e in ext.apply_enablement(ext.scan(rs), {}, {}) if e["enabled"]]
+        slots, _ = ext.resolve_slots(enabled)
+        aliases, *_ = ext.resolve_aliases(enabled, {}, ext.core_command_names())
+        return ext.Resolver(enabled, aliases, slots), enabled
+
+    def test_strengthens_for_gate_expands_ext_to_abs_path(self):
+        r, enabled = self._bundled()
+        checks = r.strengthens_for_gate("G2_SCOPE")
+        cg = next((c for c in checks if c["ext"] == "code-graph"), None)
+        self.assertIsNotNone(cg, "code-graph should strengthen G2_SCOPE")
+        self.assertIn("graph.py disjoint", cg["check"])
+        self.assertNotIn("{ext}", cg["check"])
+        cg_path = next(e for e in enabled if e["name"] == "code-graph")["path"]
+        self.assertIn(cg_path, cg["check"])          # absolute, ready to run
+        self.assertEqual(cg["evidence"], "blast-radius disjointness")
+
+    def test_strengthens_input_slot_resolves(self):
+        r, _ = self._bundled()
+        inps = r.strengthens_inputs("blast-radius")
+        self.assertTrue(any(i["ext"] == "code-graph" for i in inps))
+        self.assertTrue(all("{ext}" not in i["command"] for i in inps))
+
+    def test_unknown_gate_yields_no_checks(self):
+        r, _ = self._bundled()
+        self.assertEqual(r.strengthens_for_gate("G_DOES_NOT_EXIST"), [])
+
+
+# --------------------------------------------------------------------------- #
+# STORY-009 — extensions index is GENERATED LOCAL STATE (§5.4)
+# --------------------------------------------------------------------------- #
+class TestExtensionsIndexLocalState(unittest.TestCase):
+    def _project_with_bundled(self, **make_kw):
+        proj = tempfile.mkdtemp()
+        os.makedirs(os.path.join(proj, ".fab7/sdlc"))
+        b = tempfile.mkdtemp()
+        make_ext(b, "disco", command="find-x", **make_kw)
+        rs = [("bundled", b), ("user", "/nope-u"),
+              ("project", os.path.join(proj, ".fab7/sdlc", "ext"))]
+        return proj, b, rs
+
+    def test_scan_writes_index_under_fab7_sdlc(self):
+        proj, b, rs = self._project_with_bundled(alias="flat")
+        ext.load(project_root=proj, roots=rs, persist=True)
+        idx = ext.index_path(proj)
+        self.assertTrue(idx.endswith(os.path.join(".fab7/sdlc", "extensions-index.md")))
+        self.assertTrue(os.path.exists(idx))
+        text = open(idx, encoding="utf-8").read()
+        self.assertIn("disco", text)
+        self.assertNotIn("{ext}", text)          # no token leak
+        self.assertNotIn(b, text)                # no absolute-path leak (deterministic §5.4)
+
+    def test_write_index_is_noop_pre_init(self):
+        # Stop-condition fallback: no .fab7/sdlc yet -> no index, no crash.
+        proj = tempfile.mkdtemp()
+        self.assertIsNone(ext.write_index({"enabled": [], "aliases": {}}, proj))
+        self.assertFalse(os.path.exists(ext.index_path(proj)))
+
+    def test_persist_false_does_not_write_index(self):
+        proj, _b, rs = self._project_with_bundled()
+        ext.load(project_root=proj, roots=rs, persist=False)
+        self.assertFalse(os.path.exists(ext.index_path(proj)))
+
+    def test_empty_index_placeholder(self):
+        self.assertEqual(ext.extensions_index_body([], {}), "_No extensions enabled._")
+
+    def test_committed_index_absent_from_core_tree(self):
+        # AC3: committed references/extensions-index.md is deleted; the index is
+        # never a committed core file.
+        self.assertFalse(
+            os.path.exists(os.path.join(ROOT, "references", "extensions-index.md")))
 
 
 if __name__ == "__main__":

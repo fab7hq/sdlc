@@ -142,7 +142,10 @@ stories:
         self.assertEqual(va.validate_one(cur, "ledger", semantic=False, prev=prev), [])
 
 
-class TestProposalAndSeams(unittest.TestCase):
+class TestProposal(unittest.TestCase):
+    # The `seams` artifact type moved to ext/code-graph (STORY-008, sealed core):
+    # its confirmed-seam-needs-trust invariant is covered by
+    # ext/code-graph/tests/test_code_graph.py::TestSeamsValidator.
     def setUp(self):
         self.d = tempfile.mkdtemp()
 
@@ -162,22 +165,6 @@ trust_decision:
 """)
         problems = va.validate_one(p, "proposal")
         self.assertTrue(any("G_SKILL_EVOLUTION" in x for x in problems), problems)
-
-    def test_confirmed_seam_needs_trust(self):
-        p = write(os.path.join(self.d, "seams.yaml"), """
-version: 1
-discovered_at: "2026-07-02T00:00:00Z"
-seams:
-  - id: verdict-enum
-    kind: shared-db
-    endpoints: ["a/Verdict", "b/VerdictEnum"]
-    evidence: ["file:1"]
-    status: confirmed
-    trust_decision:
-      decided_by: null
-""")
-        problems = va.validate_one(p, "seams")
-        self.assertTrue(any("confirmed" in x for x in problems), problems)
 
 
 class TestRetro(unittest.TestCase):

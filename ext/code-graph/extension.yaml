@@ -23,7 +23,7 @@ contributes:
   strengthens:
     - {gate: G2_SCOPE, evidence: "blast-radius disjointness",
        check: "python3 {ext}/scripts/graph.py disjoint --a {a} --b {b}"}
-    - {input: risk.fan_in, command: "python3 {ext}/scripts/graph.py blast-radius {paths}"}
+    - {input: blast-radius, command: "python3 {ext}/scripts/graph.py blast-radius {paths}"}
   artifacts:
     - {path: ".fab7/sdlc/x/code-graph/seams.yaml", type: "code-graph:seams",
        validator: "{ext}/scripts/validate_seams.py"}

@@ -48,7 +48,7 @@ LEDGER_PER_STORY = ["title", "status", "write_scope", "gates"]
 GATE_TOP = ["review_id", "story", "decision", "evidence", "decided_by", "decided_at"]
 GATE_DECISIONS = {"PASS", "CONCERNS", "FAIL", "WAIVED"}
 
-# Skills manifest (find-skills decoration layer). Mirrors the Skills Manifest
+# Skills manifest (skill-decoration layer). Mirrors the Skills Manifest
 # template. Skills marked approved/installed must clear the deterministic
 # quality bar AND carry a recorded human G_SKILLS_TRUST sign-off.
 SKILLS_TOP = ["version", "discovered_at", "skills"]
@@ -93,13 +93,6 @@ EXT_CMD_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 EXT_PERSONA_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 EXT_RESERVED_BASE = {"core", "fab7", "fab7-sdlc"}
 _SEMVER_CLAUSE_RE = re.compile(r"^\s*(>=|<=|>|<|\^|~|=)?\s*\d+(\.\d+){0,2}\s*$")
-
-# Cross-repo seam manifest (M3.3 discover-seams). A seam becomes a named
-# invariant only on human confirmation, so `confirmed` requires a trust decision.
-SEAMS_TOP = ["version", "discovered_at", "seams"]
-SEAM_PER_FIELD = ["id", "kind", "endpoints", "evidence", "status", "trust_decision"]
-SEAM_STATUSES = {"proposed", "confirmed", "rejected"}
-SEAM_KINDS = {"shared-db", "http", "grpc", "pubsub", "websocket", "other"}
 
 # Legal story status transitions (M1.4). from -> {allowed to}. A no-op (same ->
 # same) is always allowed. Anything not listed is an illegal transition.
@@ -580,42 +573,6 @@ def check_retro(obj):
     return problems
 
 
-def check_seams(obj):
-    """Cross-repo seam manifest (M3.3). Confirmed needs a human trust decision."""
-    problems = []
-    if not isinstance(obj, dict):
-        return ["<root must be a mapping>"]
-    for f in SEAMS_TOP:
-        if obj.get(f) is None:
-            problems.append(f)
-    seams = obj.get("seams")
-    if seams is None:
-        return problems
-    if not isinstance(seams, list):
-        return problems + ["seams (must be a list)"]
-    for i, sm in enumerate(seams):
-        if not isinstance(sm, dict):
-            problems.append(f"seams[{i}] (must be a mapping)")
-            continue
-        label = f"seams[{i}]" + (f" ({sm.get('id')})" if sm.get("id") else "")
-        for f in SEAM_PER_FIELD:
-            present, value = get_dotted(sm, f)
-            if not present or _is_empty(value):
-                problems.append(f"{label}.{f}")
-        kind = sm.get("kind")
-        if kind is not None and kind not in SEAM_KINDS:
-            problems.append(f"{label}.kind must be one of {sorted(SEAM_KINDS)} (got {kind!r})")
-        status = sm.get("status")
-        if status is not None and status not in SEAM_STATUSES:
-            problems.append(f"{label}.status must be one of {sorted(SEAM_STATUSES)} (got {status!r})")
-        # Confirming a seam turns it into a governing invariant — human-gated.
-        if status == "confirmed":
-            decided_by = get_dotted(sm, "trust_decision.decided_by")[1]
-            if _is_empty(decided_by):
-                problems.append(f"{label}: trust_decision.decided_by required before a seam is confirmed")
-    return problems
-
-
 def _ext_reserved_names():
     """Reserved extension ids: core keywords + every persona role_key (read live
     from the registry so the list can never drift)."""
@@ -760,8 +717,6 @@ def validate_one(path, kind, semantic=True, prev=None):
         return check_skills_manifest(data)
     if kind == "proposal":
         return check_proposal(data)
-    if kind == "seams":
-        return check_seams(data)
     if kind == "retro":
         return check_retro(data)
     if kind == "extension":
@@ -779,7 +734,7 @@ def main(argv=None):
     parser.add_argument(
         "--type",
         required=True,
-        choices=["assignment", "result", "ledger", "gate", "skills-manifest", "proposal", "seams", "retro", "extension"],
+        choices=["assignment", "result", "ledger", "gate", "skills-manifest", "proposal", "retro", "extension"],
         help="contract to validate each file against",
     )
     parser.add_argument("--no-semantic", dest="semantic", action="store_false",

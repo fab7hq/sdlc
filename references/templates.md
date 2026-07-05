@@ -35,10 +35,10 @@ Write each artifact to its default location under `.fab7/sdlc/` (see the Artifac
 
 Extension State (`.fab7/sdlc/extensions.yaml`, written by `extend`) has no template block here — its canonical shape lives in `docs/extensions.md` §6 (Per-project state).
 
-Code-graph state (manifest, index, seams) is **not** a core artifact — it is
-produced by the bundled `code-graph` extension under its namespaced dirs
-(`.fab7/sdlc/x/code-graph/`, `~/.fab7/sdlc/x/code-graph/`), docs/extensions.md §9. Core
-keeps only the dormant evidence slots the extension fills (`risk.fan_in`,
+An extension's own state (its manifests, indexes, and artifacts) is **not** a core
+artifact — each extension produces it under its own namespaced dirs
+(`.fab7/sdlc/x/<name>/`, `~/.fab7/sdlc/x/<name>/`), docs/extensions.md §9. Core
+keeps only the dormant evidence slots an extension may fill (`blast-radius`,
 `lessons.graph_anchor`).
 
 The Status Ledger, Worker Assignment, and Worker Result are field-checked by `scripts/validate_artifacts.py` (types `ledger`, `assignment`, `result`). The QA Gate and Skills Manifest are YAML contracts with the required fields shown below; the validator also field-checks them (types `gate`, `skills-manifest`). Run the relevant check before using any of these to pass a gate.
@@ -55,9 +55,9 @@ Use one live ledger for current state.
 version: 1
 updated_at: "YYYY-MM-DDTHH:MM:SSZ"
 owner: "orchestrator"
-# Code-graph state is the code-graph extension's, recorded under
-# .fab7/sdlc/x/code-graph/manifest.yaml — not a core ledger block (§9). Extensions
-# never write the ledger directly (§7).
+# Extension state belongs to the extension that owns it, recorded under
+# .fab7/sdlc/x/<name>/ — not a core ledger block (§9). Extensions never write the
+# ledger directly (§7).
 stories:
   STORY-001:
     title: "Short user-value title"
@@ -747,33 +747,6 @@ signoff_owners:
 trusted_skill_owners: []      # extends config/policy.yaml owner_allowlist
 ```
 
-## Seams Manifest
-
-Owner: Scout (Capability Scout). Output of `discover-seams`. Cross-repo
-connections that live in no AST (shared DB tables, request-path strings, queue
-topics, RPC stubs). Field-checked by `validate_artifacts.py --type seams`. A seam
-becomes a governing invariant only on human confirmation: `confirmed` requires a
-recorded `trust_decision` (the `G_SKILLS_TRUST` pattern). Every seam cites the
-concrete evidence it was inferred from.
-
-```yaml
-version: 1
-discovered_at: "YYYY-MM-DDTHH:MM:SSZ"
-seams:
-  - id: "verdict-enum"
-    kind: "shared-db"        # shared-db | http | grpc | pubsub | websocket | other
-    endpoints: ["core/Verdict", "backend/VerdictEnum"]
-    evidence:                # non-empty; file:line or table/route citations only
-      - "core/verdict.go:12 defines Verdict (ALLOW=0..HALT=4)"
-      - "backend/verdict.enum.ts:3 defines VerdictEnum with the same integers"
-    status: "proposed"       # proposed | confirmed | rejected
-    trust_decision:
-      decided_by: null       # named human; required before confirmed
-      decided_at: null
-      rationale: null
-    invariant: null          # filled on confirmation; mirrored to memory/invariants.yaml
-```
-
 ## Extension Manifest
 
 Lives at `ext/<name>/extension.yaml`; its presence IS the extension's
@@ -784,30 +757,32 @@ registration (see `docs/extensions.md`). Field-checked by
 ≥ 1), and a `trust_tier >= 1` manifest must pin its `source`.
 
 ```yaml
-name: "code-graph"           # [a-z][a-z0-9-]* ; not reserved (core/fab7/fab7-sdlc or a persona id)
+name: "my-ext"               # [a-z][a-z0-9-]* ; not reserved (core/fab7/fab7-sdlc or a persona id)
 version: "0.1.0"
-description: "Cross-repo code graph: blast-radius scopes, /fab7-sdlc:explore"
+description: "One line: what capability this extension adds"
 requires_core: ">=0.1"       # semver range against core VERSION
 trust_tier: 2                # 0 knowledge · 1 commands/artifacts · 2 setup/hooks
-source: "fab7hq/code-graph@0.1.0"   # required (owner/repo@<sha-or-tag>) when trust_tier >= 1
+source: "owner/my-ext@0.1.0"   # required (owner/repo@<sha-or-tag>) when trust_tier >= 1
 requires_tools:              # external binaries; checked at setup, never auto-installed
-  - {bin: "codegraph", install_url: "https://github.com/colbymchenry/codegraph", optional: true}
+  - {bin: "some-tool", install_url: "https://example.com/some-tool", optional: true}
+provides: ["some-slot"]      # optional capability slots this fills (§5.6); core prose
+                             # asks for a slot by name, resolves the filler from manifests
 setup:                       # runs at ENABLE (tier 2); teardown must reverse it
   questions:
-    - {id: "engine", prompt: "Code graph engine?", options: ["codegraph", "scan", "none"], default: "scan"}
+    - {id: "engine", prompt: "Which engine?", options: ["a", "b", "none"], default: "a"}
   run: ["python3 {ext}/scripts/setup.py --engine {engine}"]      # {ext} -> absolute ext dir at gen time
   teardown: ["python3 {ext}/scripts/setup.py --remove"]
 contributes:                 # at least one non-empty; only the keys below are allowed
   commands:
-    - {persona: "capability_scout", command: "explore", task: "tasks/explore.md", alias: "flat"}
+    - {persona: "capability_scout", command: "do-thing", task: "tasks/do-thing.md", alias: "flat"}
   agents: []                 # new personas (namespaced fab7-sdlc-<name>-<persona>)
   skill: "skill/"            # optional agent-facing knowledge dir
   hooks: []                  # declarative event subscriptions (tier 2)
   strengthens:
-    - {gate: "G2_SCOPE", evidence: "blast-radius disjointness",
-       check: "python3 {ext}/scripts/graph.py disjoint --a {a} --b {b}"}
+    - {gate: "G2_SCOPE", evidence: "what this check proves",
+       check: "python3 {ext}/scripts/check.py --a {a} --b {b}"}
   artifacts:
-    - {path: ".fab7/sdlc/x/code-graph/seams.yaml", type: "code-graph:seams",
-       validator: "{ext}/scripts/validate_seams.py"}   # path under .fab7/sdlc/x/<name>/ ; type "<name>:<type>"
+    - {path: ".fab7/sdlc/x/my-ext/report.yaml", type: "my-ext:report",
+       validator: "{ext}/scripts/validate.py"}   # path under .fab7/sdlc/x/<name>/ ; type "<name>:<type>"
   checklists: []             # may ADD items to existing checklists, never remove
 ```

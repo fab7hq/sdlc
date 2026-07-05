@@ -16,7 +16,7 @@ If the runtime exposes the `code-review` skill, invoke it as the engine over the
 ## Inputs
 
 - The diff under review (and only the diff)
-- Optional: when the `code-graph` extension is enabled, `python3 {ext}/scripts/graph.py blast-radius <changed paths>` names the callers a change ripples into — read those call sites as review evidence (still reasoning from code, not builder narrative)
+- Optional: if an enabled extension contributes a blast-radius command (`python3 scripts/extensions.py strengthens --input blast-radius` lists it, `{ext}` already expanded), it names the callers a change ripples into — read those call sites as review evidence (still reasoning from code, not builder narrative)
 - The review `id` and the story/run it belongs to
 - The risk classification and the finding-classification rules
 

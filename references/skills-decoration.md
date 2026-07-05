@@ -1,6 +1,6 @@
 # Skill Decoration Layer
 
-Read this reference when a project's business domain or tech stack suggests that an external, specialized skill would make a persona more capable. It is owned by **Scout (Capability Scout)** and integrates a **pluggable skill-discovery provider** — the bundled default is the `skills-discover` extension, which binds an external marketplace — into fab7-sdlc without weakening governance. Core stays provider-neutral: it names no specific third-party discovery tool and keeps the governance (quality bar, manifest, trust gate).
+Read this reference when a project's business domain or tech stack suggests that an external, specialized skill would make a persona more capable. It is owned by **Scout (Capability Scout)** and integrates a **pluggable skill-discovery provider** — whichever enabled extension fills the `discovery-provider` capability slot, resolved with `python3 scripts/extensions.py resolve --slot discovery-provider` — into fab7-sdlc without weakening governance. Core stays provider-neutral: it names no specific third-party discovery tool and keeps the governance (quality bar, manifest, trust gate).
 
 ## Native-skill-first rule
 
@@ -46,9 +46,10 @@ Installing a third-party skill pulls external code **and instructions** into the
 ## Discovery provider (pluggable) — the bootstrap rule
 
 The **candidate search** is userland: an extension binds a marketplace and
-supplies candidates. The bundled default is `skills-discover`. Core keeps the
-governance — the trust machinery that vets extensions cannot itself live in one
-(docs/extensions.md §9 bootstrap rule):
+supplies candidates by filling the `discovery-provider` capability slot (resolve
+it with `python3 scripts/extensions.py resolve --slot discovery-provider`). Core
+keeps the governance — the trust machinery that vets extensions cannot itself
+live in one (docs/extensions.md §9 bootstrap rule):
 
 - **`G_SKILLS_TRUST`**, the human sign-off, stays core.
 - **The skills manifest** (`.fab7/sdlc/skills/manifest.yaml`, `--type

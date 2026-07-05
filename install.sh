@@ -206,12 +206,10 @@ if [ "$UNINSTALL" -ne 1 ] && [ "$HOOKS_CAPABLE" -eq 1 ] && [ "$INSTALL_HOOKS" -e
   fi
 fi
 
-# Code graph memory is no longer a core concern — it ships as the bundled,
-# default-enabled `code-graph` extension (docs/extensions.md §9). Its engine
-# question and provider preference moved to the extension's setup, which also
-# adopts any legacy `.fab7/sdlc/graph.provider` / `.fab7/sdlc/graph/` state on enable,
-# so an existing install keeps its graph invisibly. The installer stops at three
-# questions: targets, scope, hooks.
+# The installer asks nothing on behalf of extensions — any capability-specific
+# setup questions run when the owning extension is enabled (docs/extensions.md
+# §5.1), and an extension's setup adopts its own legacy state. The installer
+# stops at three questions: targets, scope, hooks.
 
 # ---------------------------------------------------------------------------
 # Uninstall path
@@ -263,8 +261,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
     [ -f "$REG" ] || REG="$(dirname "${BASH_SOURCE[0]:-.}")/scripts/registry.py"
     if [ -f "$REG" ]; then
       python3 "$REG" deregister --path "$ROOT" >/dev/null && ok "deregistered project from global memory"
-      # The code-graph extension owns the workspace symlinks now; its teardown
-      # prunes them (docs/extensions.md §9). Core only deregisters here.
+      # Anything an extension built on top of this registry is that extension's
+      # state; its teardown prunes it (docs/extensions.md §9). Core only
+      # deregisters here.
     fi
   fi
   # Now remove the skill directories.
@@ -295,10 +294,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
     rm -f "$ROOT"/.cursor/commands/fab7-sdlc-*.md 2>/dev/null && ok "removed generated Cursor slash commands" || true
     rm -f "$ROOT/.cursor/rules/fab7-sdlc.mdc" 2>/dev/null && ok "removed generated Cursor rule" || true
   fi
-  # Code-graph state (engine preference, index, workspace) belongs to the
-  # code-graph extension; disabling/uninstalling the extension runs its teardown.
-  # Core uninstall leaves the rest of .fab7/sdlc/ (ledger, stories, reviews — the
-  # user's SDLC work) untouched.
+  # Code-graph state (engine preference, index, workspace) belongs to the bundled
+  # extension that owns it; disabling/uninstalling that extension runs its
+  # teardown. Core uninstall leaves the rest of .fab7/sdlc/ (ledger, stories,
+  # reviews — the user's SDLC work) untouched.
   exit 0
 fi
 
@@ -455,10 +454,9 @@ fi
 
 # Register this project into GLOBAL memory (~/.fab7/sdlc/registry.yaml) — the
 # zero-dep structural-memory infrastructure core keeps (docs/extensions.md §9)
-# so the code-graph extension can span every repo that uses fab7-sdlc. Skip for
-# --global installs (those are the user-level home, not a project). The graph
-# itself — building it, and the cross-repo workspace symlinks — is the
-# code-graph extension's job now, run when that extension is enabled/used.
+# so an extension can span every repo that uses fab7-sdlc. Skip for --global
+# installs (those are the user-level home, not a project). Anything built on
+# top of the registry is an extension's job, run when it is enabled/used.
 if [ "$SCOPE" != "global" ] && command -v python3 >/dev/null 2>&1; then
   REG="$CLAUDE_DEST/scripts/registry.py"; [ -f "$REG" ] || REG="$ROOT/.agents/skills/fab7-sdlc/scripts/registry.py"
   if [ -f "$REG" ]; then
@@ -489,7 +487,14 @@ say "${BOLD}fab7-sdlc is installed.${RESET}"
 [ "$EMIT_CURSOR" -eq 1 ] && say "  Cursor: delegate to .cursor/agents/fab7-sdlc-*, run /fab7-sdlc-* commands; rule auto-loads."
 [ "$HOOKS_CAPABLE" -eq 1 ] && [ "$INSTALL_HOOKS" -eq 1 ] && say "  Enforcement hooks active (write-scope guard + artifact validation)."
 [ "$EMIT_CODEX" -eq 1 ] && [ "$INSTALL_HOOKS" -eq 1 ] && say "  Codex hooks need a trusted project — run /hooks in Codex to review & trust them."
-say "  Code graph: bundled code-graph extension (default-enabled) — try /fab7-sdlc:explore."
+# Sealed core: name no specific extension here — report whatever the scan finds
+# enabled (extension names belong in runtime output, not core prose).
+if command -v python3 >/dev/null 2>&1 && [ -f "${DESTS[0]}/scripts/extensions.py" ]; then
+  # `|| EXT_SUMMARY=""`: a corrupt/unscannable extensions.yaml must never fail an
+  # otherwise-complete install (set -euo pipefail would abort on a nonzero scan).
+  EXT_SUMMARY="$(python3 "${DESTS[0]}/scripts/extensions.py" list 2>/dev/null | awk -F'\t' 'NF{printf "%s%s", (n++?", ":""), $1}')" || EXT_SUMMARY=""
+  [ -n "$EXT_SUMMARY" ] && say "  Extensions enabled: $EXT_SUMMARY (docs/extensions.md §9; run /fab7-sdlc:<ext>:<command>)."
+fi
 [ "$TARGET_AGENTS" -eq 1 ] && say "  Agents-standard tools find it via AGENTS.md → .agents/skills/fab7-sdlc."
 say "  Try: ${BOLD}Use fab7-sdlc to run the next lifecycle phase with gates and artifacts.${RESET}"
 say "  Re-run this script to upgrade; add --uninstall to remove."

@@ -1,9 +1,16 @@
 # fab7-sdlc Extension System — design
 
-Status: **design draft** (not implemented) · Owner: brian
-Open edges are marked **[OPEN]** with the current lean. Nothing here is frozen
-until the loader ships; the reference extractions (`code-graph`, `skills-discover`)
-are the acceptance test for this design.
+Status: **mechanism v1 shipped** (scanner/resolver, capability slots, gate
+strengthening, materialized aliases, generated index, setup/teardown —
+`scripts/extensions.py`) · **component model v2: design draft** · Owner: brian
+Companion doc: [`docs/architecture.md`](architecture.md) — **core** in depth:
+the component model, decoration algebra, points registry, component catalog,
+events, and enforcement hooks. This doc describes the **extension system**
+itself: what an extension is, its manifest, layout, naming, lifecycle, trust,
+and how to build one.
+Open edges are marked **[OPEN]** with the current lean. The reference
+extensions (`code-graph`, `skills-discover`) are the acceptance test for this
+design; v2 normalizes what they proved into one primitive.
 
 Decided (brian, 2026-07-04): §4.3 aliases kept, conflicts handled by
 **materialized grants** · §5.5 events via the **single core dispatcher** ·
@@ -14,6 +21,19 @@ Decided (brian, 2026-07-05): **sealed core** — core carries only the ability
 to load/enable/disable extensions; core text/config/tasks never name a
 specific extension; extensions write only their own folders and core loads
 them at scan time (§1 corollary 3, §5.4, §5.6).
+Direction (brian, 2026-07-05): **v2 component model** — decoration is the one
+generic primitive (any core component can be decorated at a declared socket)
+and hooks are the one injection surface (bounded reactions to lifecycle
+events); every existing contribution point normalizes onto these two. The
+model itself (component contract, algebra, points registry, catalog, events)
+is core architecture — `docs/architecture.md` §6–§8; this doc keeps the
+extension-side view (§5.0, §12).
+Decided (brian, 2026-07-06): the §5.6 evidence slot `risk.fan_in` is renamed
+**`blast-radius`** — a hard rename, no legacy alias (pre-1.0; the only shipping
+manifest is bundled and version-locked), closing FOLLOWUP-EXT-6. The
+`extensions.py points` registry now freezes the slot vocabulary as public API,
+so the neutral name is the one that ships (`scanner reports an unknown legacy
+key clearly`).
 
 ---
 
@@ -22,9 +42,11 @@ them at scan time (§1 corollary 3, §5.4, §5.6).
 Core ships **only the constitution and the composition mechanism**:
 
 - **Constitution** — lifecycle + personas, gate ladder, artifacts + validator,
-  enforcement hooks, memory tiers, telemetry, trust gates, retro enforcement.
+  enforcement hooks, memory tiers, telemetry, trust gates, retro enforcement,
+  and (v2) the decoration algebra in §5.0.
 - **Mechanism** — the extension scanner/loader, manifest contract, adapter
-  overlay (`gen.py`), and the trust ladder.
+  overlay (`gen.py`), the trust ladder, and (v2) the points registry + event
+  dispatcher.
 
 Everything else — including our own code graph and the find-skills binding — is
 **userland**: an extension living in `ext/`. The discipline is borrowed from VS
@@ -33,7 +55,7 @@ public extension API): if `code-graph` must use the same contribution points a
 third party would, core can never grow private shortcuts, and the mechanism
 stays honest.
 
-Three corollaries:
+Four corollaries:
 
 - **Zero-dep core.** Core runs on Python stdlib (+ optional PyYAML). Anything
   needing a third-party tool (`codegraph`, `npx skills`, `gh`, Stitch) is an
@@ -49,6 +71,13 @@ Three corollaries:
   resolved at scan time from manifests. Extensions write only their own
   folders (`ext/<name>/`, state under `x/<name>/`); anything core must load
   about them is derived from manifests, never committed into core.
+- **Influence is decoration; reaction is a hook.** Anything that affects an
+  *outcome* (a gate decision, a risk score, a checklist, what a persona can
+  do) must be a scan-time-composed **decoration** obeying the algebra (§5.0).
+  Anything that *reacts* to an outcome (mirroring, syncing, enqueueing,
+  proposing follow-up work) must be a run-time **hook** (§5.5), which can
+  never change the outcome it observed. There is no third category, so there
+  is no gray zone for an extension to exploit.
 
 ## 2. Layout
 
@@ -98,6 +127,9 @@ requires_tools:                  # external binaries; checked at setup, never au
 trust_tier: 2                    # 0 knowledge · 1 commands · 2 setup/hooks/events (§7)
 source: "fab7hq/code-graph@<sha>"   # provenance; third-party MUST pin a sha
 
+provides: []                     # §5.6 capability slots this ext fills (e.g. [discovery-provider]);
+                                 # core prose names the slot, resolves the member at scan time
+
 setup:                           # §5.1 — runs at enable, not at core install
   questions:
     - {id: engine, prompt: "Code graph engine?", options: [codegraph, scan, none], default: scan}
@@ -114,17 +146,58 @@ contributes:                     # §5 — every contribution point is declarati
   strengthens:
     - {gate: G2_SCOPE, evidence: "blast-radius disjointness",
        check: "python3 {ext}/scripts/graph.py disjoint --a {a} --b {b}"}
-    - {input: risk.fan_in, command: "python3 {ext}/scripts/graph.py blast-radius {paths}"}
+    - {input: blast-radius, command: "python3 {ext}/scripts/graph.py blast-radius {paths}"}
   artifacts:
     - {path: ".fab7/sdlc/x/code-graph/seams.yaml", type: "code-graph:seams",
        validator: "{ext}/scripts/validate_seams.py"}
-  checklists: []                 # may ADD items to existing checklists, never remove
+  checklists: []                 # may ADD items to existing checklists, never remove (§5.8)
 ```
 
 Validated by `validate_artifacts.py --type extension` (field contract + tier
 coupling: `trust_tier >= 1` requires recorded trust for non-bundled roots;
 unknown contribution keys are an error, not ignored — forward-compat happens via
 `requires_core`).
+
+### 3.1 v2: the manifest keys are sugar over two records
+
+The ergonomic keys above stay (they read well, and the two shipped manifests
+keep working unchanged). Internally, v2 **normalizes every key** into exactly
+two record shapes — the whole extension API an author needs to understand:
+
+```yaml
+# Decoration record — definition plane (§5.0): composes into a resolved definition
+- target: gate:G2_SCOPE            # must exist in `extensions.py points` (§5.0)
+  mode: strengthen                 # must be a mode that target's socket accepts
+  payload: {check: "python3 {ext}/scripts/graph.py disjoint --a {a} --b {b}",
+            evidence: "blast-radius disjointness"}
+  # inherited from the points registry, never author-writable:
+  #   exclusivity: additive · polarity: fail-closed · min_tier: 1
+
+# Hook record — instance plane (§5.5): reacts to a lifecycle transition
+- on: artifact:written
+  filter: {type: "code-graph:seams"}
+  verb: validate                   # validate | enqueue | annotate | propose
+  run: "python3 {ext}/scripts/validate_seams.py {path}"
+  budget_ms: 2000
+```
+
+Normalization map (today's key → decoration record):
+
+| Manifest key | Normalizes to |
+|---|---|
+| `contributes.commands` | `target: persona:<key>` · `mode: add-command` |
+| `provides: [<slot>]` | `target: slot:<name>` · `mode: fill` |
+| `strengthens: {gate}` | `target: gate:<id>` · `mode: strengthen` |
+| `strengthens: {input}` | `target: evidence:<name>` · `mode: provide` |
+| `contributes.artifacts` | `target: artifact-types` · `mode: register-type` |
+| `contributes.checklists` | `target: checklist:<name>` · `mode: append-items` |
+| `contributes.skill` | `target: persona:*`/`phase:*` · `mode: add-knowledge` |
+| `contributes.hooks` | hook records, verbatim |
+
+Every `target`+`mode` pair is checked against the points registry at manifest
+validation, so an illegal decoration fails **at enable time** with a line like
+`gate:G4_REVIEW does not accept mode 'fill'` — an author never learns the
+rules by breaking a run.
 
 ## 4. Namespaces & the naming resolver
 
@@ -152,6 +225,7 @@ extensions are not bound by it.
 
 | Thing | Canonical form | Example |
 |---|---|---|
+| Component address (decoration target) | `<kind>:<id>` (core kinds: `docs/architecture.md` §7) | `persona:quinn`, `gate:G2_SCOPE` |
 | Command (canonical) | `<ext>:<command>` | `code-graph:explore` |
 | Command (flat alias) | `<command>` if unclaimed | `/fab7-sdlc:explore` |
 | New persona/subagent | `fab7-sdlc-<ext>-<persona>` | `fab7-sdlc-plan-sync-liaison` |
@@ -164,7 +238,9 @@ extensions are not bound by it.
 | Hook/adapter tags | `_fab7_sdlc_ext: <ext>` | pruning marker in settings/hooks files |
 
 Core names never carry a prefix; anything with `x/`, `ext:`, or an `<ext>:`
-prefix is userland. You can tell what owns a file from its path alone.
+prefix is userland. You can tell what owns a file from its path alone. A
+decoration target that starts with `<ext>:` is **denied at validation** —
+extensions never decorate other extensions (v1; §10.3).
 
 ### 4.3 Command alias policy — materialized grants (decided)
 
@@ -198,6 +274,8 @@ ordering:
 
 This keeps the developer-friendly short names while making every conflict a
 visible, human-resolved, durable decision — the same pattern as gate waivers.
+It is also the general rule for **every exclusive socket** (§5.0): capability
+slots and single-arity evidence slots contest and materialize the same way.
 
 ### 4.4 Resolver contract (what core implements)
 
@@ -205,6 +283,9 @@ A single `resolve(kind, name) -> path | definition` used by gen.py, the artifact
 hook, gate-check, and the lazy-load convention. Resolution order: exact core
 match → enabled extensions by precedence. The resolver is also the *only* place
 that reads the scan result, so enable/disable is one state change, everywhere.
+v2 adds the generic query — `extensions.py decorations --target <kind>:<id>`
+(§5.6) — which supersedes the per-feature queries; `resolve --slot` and
+`strengthens --gate/--input` remain as thin aliases.
 
 ### 4.5 Path rules — why copying an extension can't break it
 
@@ -234,9 +315,34 @@ lint flags violations):
 Corollary: an extension author's contract is exactly two sentences — *reference
 your own files through `{ext}`; write state only under your `x/` dirs.* The
 scan-time lint rejects task files with bare relative `scripts/` references, so
-violations fail at enable time, not at 2 a.m. in a user's project.
+violations fail at enable time, not at 2 a.m. in a user's project. v2 adds the
+third sentence: *decorations may add rigor and capability, never remove
+either* (§5.0).
 
-## 5. Contribution points
+## 5. Contribution points = sockets on components
+
+### 5.0 Sockets & the decoration algebra (defined in core architecture)
+
+Every contribution point in §5.1–§5.8 is a **socket on a core component**.
+The model behind that sentence — the component contract, the definition/
+instance planes, the generic component lifecycle, the six-rule **decoration
+algebra**, the **points registry** (`extensions.py points`), and the full
+component catalog — is core architecture and lives in
+[`docs/architecture.md`](architecture.md) §6–§7. What an author must hold in
+their head is short:
+
+- **Targets are component addresses** (`persona:quinn`, `gate:G2_SCOPE`,
+  `slot:discovery-provider`); the points registry declares which modes each
+  target accepts, its exclusivity, failure polarity, and minimum trust tier.
+  Manifest validation checks every decoration against it (§3.1), so an
+  illegal decoration fails at enable time, not mid-run.
+- **Decorations influence outcomes; hooks react to them** (§5.5) — and only
+  decorations can influence: additive, monotone in rigor (pass → blocked but
+  never blocked → pass), evidence-not-instructions, composed in
+  extension-name order, exclusive targets contested-to-nobody (§4.3).
+- **Polarity:** evidence providers fail open (core degrades to its floor);
+  strengthening checks fail closed (a crash blocks — silence never looks
+  like a pass).
 
 ### 5.1 Setup / teardown
 
@@ -244,15 +350,18 @@ Runs when an extension is **enabled** (not at core install). Setup may ask its
 own questions (this is where "Code graph engine?" moves — core's installer drops
 to three questions: targets, scope, hooks). Teardown must reverse everything
 setup did; `--uninstall` of core runs teardown for every enabled extension
-first. Setup is tier-2 (arbitrary code) → trust rules in §7 apply.
+first. Setup is tier-2 (arbitrary code) → trust rules in §7 apply. Setup is
+not a decoration — it is a transition of the extension's *own* lifecycle
+(the `extension:*` lifecycle, `docs/architecture.md` §7).
 
 ### 5.2 Commands on existing personas
 
-Manifest maps `persona → command → task file`. gen.py's overlay emits them into
-every ecosystem's native adapter (Claude subagents/commands, Codex TOML +
-global prompts, Cursor md/commands) tagged `_fab7_sdlc_ext: <ext>` so disable
-prunes exactly these entries. The task file follows the same contract as core
-tasks (Purpose/Inputs/Procedure/HALT/Output).
+Manifest maps `persona → command → task file`; normalizes to
+`{target: persona:<key>, mode: add-command}` (additive, T1). gen.py's overlay
+emits them into every ecosystem's native adapter (Claude subagents/commands,
+Codex TOML + global prompts, Cursor md/commands) tagged `_fab7_sdlc_ext: <ext>`
+so disable prunes exactly these entries. The task file follows the same
+contract as core tasks (Purpose/Inputs/Procedure/HALT/Output).
 
 ### 5.3 New personas
 
@@ -261,67 +370,169 @@ generated roles table. **[OPEN]** whether v1 allows this at all — lean: defer
 to v2; both reference extensions attach to Scout/Ada, and new-persona UX
 (does Ada route to it? does it join review?) needs its own design pass.
 
-### 5.4 Extension skills (agent-facing knowledge)
+### 5.4 Knowledge decorations (extension skills & the runtime path)
 
 The edge: how does an extension's *knowledge* reach the agent without bloating
-core's SKILL.md?
+core's SKILL.md? v2 names this the **`add-knowledge` socket** on `persona:*`
+and `phase:*` targets — one socket, two sources:
 
-- An extension may ship a `skill/` dir. At enable, it installs as a **separate,
-  namespaced skill** per ecosystem — e.g. `.claude/skills/fab7-sdlc-x-code-graph/`
-  (own SKILL.md, own frontmatter description so the runtime triggers it
-  natively). Uninstall/disable removes it. Core SKILL.md is never edited.
-- Additionally, gen.py maintains one marker-guarded **extensions index** — one
-  line per enabled extension (name, commands, one-line usage). Ada loads it at
-  `G0_PRECHECK`, so routing knows `/fab7-sdlc:explore` exists without any core
-  prose changing. **Location (sealed-core rule): generated local state**
-  (`.fab7/sdlc/extensions-index.md`, written at scan/enable alongside
-  `extensions.yaml`), NOT a committed core file — a committed
-  `references/extensions-index.md` made core churn with every bundled
-  extension and is removed.
+- **Manifest-sourced (static).** An extension may ship a `skill/` dir. At
+  enable, it installs as a **separate, namespaced skill** per ecosystem — e.g.
+  `.claude/skills/fab7-sdlc-x-code-graph/` (own SKILL.md, own frontmatter
+  description so the runtime triggers it natively). Uninstall/disable removes
+  it. Core SKILL.md is never edited.
+- **Runtime-sourced (human-gated).** Scout's discover → rank → trust →
+  decorate pipeline acquires external skills mid-project. It is the same
+  decoration, entered through the `G_SKILLS_TRUST` gate instead of a manifest:
+  the skills manifest's `decorates:` values become component addresses
+  (`persona:quinn`, `phase:review`) in v2, so both sources share one target
+  vocabulary and one trust ladder (§7 tier 0).
+
+Additionally, gen.py maintains one marker-guarded **extensions index** — one
+line per enabled extension (name, commands, one-line usage). Ada loads it at
+`G0_PRECHECK`, so routing knows an extension's commands exist without any core
+prose changing. **Location (sealed-core rule): generated local state**
+(`.fab7/sdlc/extensions-index.md`, written at scan/enable alongside
+`extensions.yaml`), NOT a committed core file — a committed
+`references/extensions-index.md` made core churn with every bundled
+extension and is removed.
 
 **[OPEN] context budget.** Each enabled extension adds a skill description +
 index line to what the agent may load. Lean: hard-cap the index line length,
 keep extension SKILL.md lazy (runtime loads it only when triggered), and treat
 "how many extensions before routing degrades" as an eval question.
 
-### 5.5 Hooks / events (tier 2)
+### 5.5 Events & hooks (the instance plane)
 
-Declarative subscriptions only — **no arbitrary code in the write path**:
+Run-time injection, generalized. The OS-level guard hooks (`scope_guard`,
+`artifact_guard`) stay core-only forever — extensions never touch the user's
+settings files. What extensions get instead is the **semantic layer**: core
+emits a small closed set of lifecycle events, and extensions subscribe with a
+small closed set of verbs. Declarative subscriptions only — **no arbitrary
+code in the write path**; network calls happen only in the extension's
+*commands* (e.g. `/fab7-sdlc:plan-sync:flush`), never inside hook execution.
 
-- `on: artifact:<type>` / `on: gate` / `on: status_change` → allowed `action`s:
-  `enqueue` (append to `.fab7/sdlc/x/<ext>/outbox/`) or `validate` (run a declared
-  validator). Network calls happen only in the extension's *commands* (e.g.
-  `/fab7-sdlc:plan-sync:flush`), never inside hook execution.
-- **Dispatch (decided): single core dispatcher.** The settings files carry only
-  core's two hook entries, ever; the artifact hook doubles as the dispatcher —
-  after its own validation it reads the enabled manifests' subscriptions and
-  executes matching actions **in extension-name order, time-bounded per
-  extension, fail-open** (a broken subscriber logs a telemetry event and never
-  blocks the write). One process per edit regardless of extension count, one
-  place to reason about ordering and budgets, and enabling an extension never
-  touches the user's settings files again.
+**What an author subscribes to.** The event grammar, envelope, and the
+closed v1 event set (`phase:entered/exited`, `gate:evaluated`,
+`artifact:written`, `packet:built`, `result:returned`,
+`story:status-changed`, `scan:completed`, `extension:enabled/disabled`) are
+core architecture — [`docs/architecture.md`](architecture.md) §8. A
+subscription is a hook record (§3.1): an event, an optional filter, one of
+the four verbs, and a `budget_ms`.
 
-### 5.6 Gate strengthening & evidence slots
+**Hook verbs (closed set):** `validate` (a declared validator on the
+extension's **own** artifact types — the one fail-**closed**, blocking verb,
+own namespace only) · `enqueue` (append to the extension's own outbox,
+`.fab7/sdlc/x/<ext>/outbox/`) · `annotate` (attach origin-tagged evidence to
+the packet/record being built — additive only) · `propose` (write a proposal
+artifact routed through Ada as new work — never a direct state write). All
+but `validate` are fail-open.
+
+No `pre:` interception in v1: the only pre-action seam is `validate`, and it
+is constrained to the extension's own namespace. Everything else observes.
+Hooks can never block or alter a core outcome — the only way to *influence*
+an outcome is a decoration (§1 corollary 4).
+
+**Dispatch (decided): single core dispatcher.** The settings files carry only
+core's two hook entries, ever; the artifact hook doubles as the dispatcher —
+after its own validation it reads the enabled manifests' subscriptions and
+executes matching hook records **in extension-name order, time-bounded per
+extension (`budget_ms`), fail-open** (a broken subscriber logs a telemetry
+event and never blocks the write; `validate` is the declared exception). One
+process per edit regardless of extension count, one place to reason about
+ordering and budgets, and enabling an extension never touches the user's
+settings files again. Every hook run appends a telemetry line.
+
+### 5.6 Gate strengthening, evidence slots & capability slots
 
 `strengthens` entries attach extra deterministic checks to existing gates
 (`G2_SCOPE` blast-radius disjointness) or fill core's optional evidence slots
-(`risk.fan_in`, `lessons.graph_anchor` surfacing). gate-check consults enabled
-extensions' checks after core checks; a strengthening check can turn pass →
-blocked, never blocked → pass. Extensions cannot define new `G*` gates in v1.
+(`blast-radius`, `lessons.graph_anchor` surfacing). gate-check consults enabled
+extensions' checks after core checks, in extension-name order; a strengthening
+check can turn pass → blocked, never blocked → pass, and a **crashing check
+blocks** (fail-closed — the algebra's polarity rule, `docs/architecture.md`
+§6) with its stderr recorded as evidence.
+Extensions cannot define new `G*` gates in v1 — an extension that needs its
+own quality bar ships a namespaced *advisory* record, not a gate. Human-
+decision gates accept no decoration that could resolve them — only ones that
+add evidence for the human.
+
+**Evidence slots** are the named inputs core declares and leaves dormant
+(`evidence:blast-radius`, `evidence:lessons.graph_anchor`). Adding a slot is a
+core change; filling one is userland (`mode: provide`, fail-open — provider
+errors degrade to the dormant path and log; evidence is enrichment, never a
+dependency). **Arity is declared per slot** in the points registry:
+`blast-radius` is `one` (two competing blast-radius numbers are worse than none —
+contested → nobody, like slots); a future many-arity slot composes in
+extension-name order.
+
+**Capability slots (sealed-core resolution).** So a core task can name a
+*capability* — "the enabled discovery provider", "the enabled strengthening
+checks for this gate" — instead of a member, `extensions.py` answers these
+queries from enabled manifests at scan time. Nothing in core hardcodes an
+extension name or an `{ext}/...` invocation:
+
+```bash
+# v2 — the one generic query core prose converges on:
+python3 scripts/extensions.py decorations --target gate:G2_SCOPE
+python3 scripts/extensions.py decorations --target evidence:blast-radius
+python3 scripts/extensions.py decorations --target slot:discovery-provider
+
+# v1 queries, kept as thin aliases of the above:
+python3 scripts/extensions.py resolve --slot discovery-provider
+python3 scripts/extensions.py strengthens --gate G2_SCOPE
+python3 scripts/extensions.py strengthens --input blast-radius
+```
+
+The converged idiom for core task prose is one sentence shape: *"apply the
+enabled decorations for `<target>`: `python3 scripts/extensions.py
+decorations --target <target>`"* — replacing the three different incantations
+core tasks used in v1.
+
+A slot two enabled extensions both fill is **contested** and granted to
+nobody — same rule as a contested alias (§4.3) — and surfaced in the scan report;
+a human resolves it by disabling all but one provider or writing the grant.
+An *empty* slot is a **supported state**: every consumer must document its
+degraded path (e.g. discovery falls back to inspection-only). This is the
+mechanism the sealed-core rule (§1 corollary 3) rests on: adding, renaming, or
+removing an extension changes zero committed core files because core resolves
+members by slot, not by name.
 
 ### 5.7 Artifact types & validators
 
-Extensions register `path pattern → type → validator`. The artifact hook and
-`validate_artifacts.py` consult the resolver for non-core paths (everything
-under `.fab7/sdlc/x/<ext>/` routes to that extension's validators). Core types
-remain core-owned; an extension cannot re-validate `status.yaml`.
+Extensions register `path pattern → type → validator`
+(`mode: register-type`, namespaced `<ext>:<type>`, instances only under
+`.fab7/sdlc/x/<ext>/`). The artifact hook and `validate_artifacts.py` consult
+the resolver for non-core paths (everything under `.fab7/sdlc/x/<ext>/` routes
+to that extension's validators). Core types remain core-owned; an extension
+cannot re-validate `status.yaml`.
+
+### 5.8 Checklist items, templates & config rules
+
+- **Checklists** — `mode: append-items` (additive, T0). Every appended item is
+  provenance-tagged `[from <ext>]` in the resolved checklist and in its
+  execution record, so a reviewer always sees which rigor came from where.
+  Removal or reordering of core items: never.
+- **Templates** — extensions `register` their **own namespaced templates**
+  (`<ext>:<name>`, shipped in the extension's skill dir). **No fragment
+  injection into core templates**: core templates back core validators, and a
+  foreign fragment is a schema change in disguise. If an extension needs a
+  field on a core artifact, that is an evidence slot (a dormant field core
+  declares), not a template edit.
+- **Config** — `config:risk-rubric` accepts `mode: contribute-rule` (additive,
+  monotone: a contributed rule may only *raise* risk or *add* required gates,
+  never lower or remove; T1). `config:policy` (quality bars, gate
+  requirements) has **no sockets** — it is constitution.
 
 ## 6. Scan → enable lifecycle
 
 ```text
-scan (3 roots) → validate manifests → resolve names/aliases (deny-report)
+scan (3 roots) → validate manifests (fields + target×mode×tier vs points registry)
+  → normalize sugar into decoration/hook records (§3.1)
+  → resolve names/aliases (deny-report)
   → enablement policy (§2 table + .fab7/sdlc/extensions.yaml overrides)
-  → trust check (tier vs recorded decision)
+  → trust check (tier vs recorded decision, per mode)
+  → compose per target (additive: name-order · exclusive: grant/contest §4.3)
   → run setup for newly-enabled
   → gen.py overlay (adapters + extensions index, all tagged)
   → write scan report
@@ -334,6 +545,10 @@ scan (3 roots) → validate manifests → resolve names/aliases (deny-report)
   — same philosophy as workspace-symlink pruning. Convention-based systems must
   clean up after convention violations.
 - Kill switches: `FAB7_SDLC_EXT=off` (all), `FAB7_SDLC_EXT_DISABLE=<name,name>`.
+
+The run-time counterpart (the dispatch pipeline) lives in §5.5: transition
+happens → core does its own work first → emit envelope → dispatcher matches
+enabled hook records → run verbs in name order, budgeted → telemetry.
 
 Per-project state — `.fab7/sdlc/extensions.yaml`:
 
@@ -348,11 +563,14 @@ config:
 
 ## 7. Trust model
 
-| Tier | May contribute | Bar |
+| Tier | May contribute (decoration modes / hooks) | Bar |
 |---|---|---|
-| 0 | knowledge/skill dirs, checklist items | quality bar (existing G_SKILLS_TRUST path) |
-| 1 | commands/tasks, strengthens, artifact types | + recorded human sign-off, version pinned |
-| 2 | setup/teardown code, event subscriptions | + explicit sign-off naming the code that runs; sha-pinned |
+| 0 | `add-knowledge`, `append-items` | quality bar (existing G_SKILLS_TRUST path) |
+| 1 | `add-command`, `strengthen`, `provide`, `fill`, `register-type`, `contribute-rule` | + recorded human sign-off, version pinned |
+| 2 | setup/teardown code, hook subscriptions (all verbs) | + explicit sign-off naming the code that runs; sha-pinned |
+
+The tier is declared once per manifest and checked **per mode**: a manifest
+whose decorations require a higher tier than it declares fails validation.
 
 Security invariants (non-negotiable):
 
@@ -364,7 +582,8 @@ Security invariants (non-negotiable):
 3. No secrets in manifests or artifacts, ever — extensions use pre-authenticated
    CLIs/MCP servers (`gh`, Stitch MCP).
 4. Extensions add rigor, never remove it (no gate waivers, no ledger writes;
-   all shared-state writes route through Ada like any worker).
+   all shared-state writes route through Ada like any worker). The decoration
+   algebra (§5.0) is the mechanical form of this invariant.
 
 ## 8. Versioning & compatibility
 
@@ -374,21 +593,33 @@ Security invariants (non-negotiable):
   trust decision. Bundled extensions are version-locked to the skill release.
 - Core's contribution-point schema is versioned by core VERSION; unknown keys
   fail validation (see §3) so an extension written for a newer core degrades
-  loudly, not silently.
+  loudly, not silently. The points registry (§5.0) is part of that schema:
+  removing a socket or tightening a mode is a breaking core change.
 
 ## 9. Reference extensions (the roadmap)
 
 | Extension | Kind(s) | Proves |
 |---|---|---|
-| `code-graph` (extract) | setup + commands + strengthens + artifacts | every mechanism; core visibly shrinks (installer loses the graph question; Scout loses explore/map-code/discover-seams; `scripts/graph.py` and `config/graph-providers.yaml` move) |
-| `skills-discover` (extract, binds find-skills) | discovery provider + T0 knowledge | kills core's third-party requirement; bootstraps the marketplace path |
-| `plan-sync` (binds GitHub) | events/outbox + commands + checklist item | bridge kind; ledger-wins truth model (inbound changes arrive as *proposals* routed through Ada) |
-| `ui-mock` (binds Google Stitch) | commands (Uma) | T1 command contribution; mockups land in `.fab7/sdlc/x/ui-mock/` as evidence for the human UX decision |
+| `code-graph` (extracted ✅) | setup + commands + strengthens + artifacts | every v1 mechanism; core visibly shrank (installer lost the graph question; Scout lost explore/map-code/discover-seams; `scripts/graph.py` and `config/graph-providers.yaml` moved) |
+| `skills-discover` (extracted ✅, binds find-skills) | discovery provider + T0 knowledge | kills core's third-party requirement; bootstraps the marketplace path |
+| `plan-sync` (binds GitHub) | events/outbox + commands + checklist item | bridge kind; first consumer of the §5.5 dispatcher (`enqueue`, `annotate`, `propose`); ledger-wins truth model (inbound changes arrive as *proposals* routed through Ada) |
+| `ui-mock` (binds Google Stitch) | commands (Uma) + namespaced template | T1 command contribution; mockups land in `.fab7/sdlc/x/ui-mock/` as evidence for the human UX decision |
+
+In v2 vocabulary, the two shipped extensions are the two poles of the
+developer template (§12):
+
+| | `skills-discover` (minimal T1 "provider") | `code-graph` (full T2 "citizen") |
+|---|---|---|
+| Decorations | `slot:discovery-provider ← fill` · `persona:capability_scout ← add-command ×2` · `add-knowledge` | `persona:capability_scout ← add-command ×3` · `gate:G2_SCOPE ← strengthen` · `evidence:blast-radius ← provide` · `register-type code-graph:seams` · `add-knowledge` |
+| Hooks | — | `artifact:written[type=code-graph:seams] → validate` |
+| Setup | — | questions + run/teardown (T2) |
+| Degraded path | inspection-only discovery | path-prefix scope floor, no fan-in evidence |
 
 What core keeps that looks graph-ish but isn't: the **project registry in
 global memory** (`~/.fab7/sdlc/registry.yaml`) — zero-dep memory infrastructure
-that `code-graph` consumes to build its workspace — and the optional evidence
-slots (`risk.fan_in`, `graph_anchor`), which stay dormant without the extension.
+that a cross-repo extension consumes to build its workspace — and the dormant
+evidence slots (`blast-radius`, `graph_anchor`), which stay inert without a
+provider.
 
 Likewise what core keeps that looks skills-ish but isn't (**the bootstrap
 rule** — the trust machinery that vets extensions cannot itself live in one):
@@ -403,6 +634,24 @@ Resolved 2026-07-04 (see the Decided line in the header): bundled root =
 copy-with-skill (§2, §4.5) · aliases = materialized grants (§4.3) · event
 dispatch = single core dispatcher (§5.5).
 
+Resolved by the v2 component model (leans, this revision):
+
+- **Strengthening failure polarity**: fail-closed — a crashing check blocks
+  with stderr as evidence; silence never looks like a pass (the algebra's
+  polarity rule, `docs/architecture.md` §6; §5.6).
+- **Task sockets**: none in v1 — a task is the unit of procedure integrity;
+  extensions influence tasks only through the sockets tasks consume (slots,
+  evidence, strengthening, knowledge). Task wrapping is the first v2 candidate
+  if real demand shows up (`task:*` in `docs/architecture.md` §7).
+- **Core-template fragment injection**: never — extensions register namespaced
+  templates instead; a needed field on a core artifact is an evidence slot
+  (§5.8).
+- **Evidence-slot arity**: declared per slot in the points registry;
+  `blast-radius` is single-arity, contested-to-nobody (§5.6).
+- **Extensions decorating extensions**: denied at validation in v1 — a target
+  with an `<ext>:` prefix is rejected (§4.2); revisit with cross-extension
+  dependencies (item 3).
+
 Still open:
 
 1. **New personas from extensions**: defer to v2 (lean).
@@ -412,17 +661,84 @@ Still open:
    output?): disallowed in v1 (lean) — revisit with real demand.
 4. **Extension eval/test integration in core CI**: matrix over `ext/*/tests`
    (lean) vs separate pipelines.
-5. **Migration visibility**: extraction removes `/fab7-sdlc:explore` etc. from
-   default installs unless bundled+default-enabled — bundling code-graph and
-   skills-discover (lean) makes the extraction invisible to users while still
-   proving the mechanism.
+5. **Migration visibility**: extraction removes flat commands like
+   `/fab7-sdlc:explore` from default installs unless bundled+default-enabled —
+   bundling both reference extensions (done) makes the extraction invisible to
+   users while still proving the mechanism.
+6. **Event-set sufficiency**: is the §5.5 v1 event set enough for a real
+   bridge? Validate with `plan-sync` before freezing; additions to the closed
+   set are core changes.
 
 ## 11. Build order
 
+v1 (shipped):
+
 1. Mechanism: manifest contract (`--type extension`), scanner + resolver,
    enablement policy + `.fab7/sdlc/extensions.yaml`, setup/teardown runner,
-   gen.py overlay + extensions index, scan report.
+   gen.py overlay + extensions index, scan report. ✅
 2. Extract **`code-graph`** as the bundled reference extension (no behavior
-   change for users; core shrinks).
-3. Extract **`skills-discover`** (the find-skills binding).
-4. New: **`plan-sync`** (events/outbox), then **`ui-mock`**.
+   change for users; core shrinks). ✅
+3. Extract **`skills-discover`** (the find-skills binding). ✅
+
+v2 (the normalization, in order — each step is independently shippable):
+
+4. **Points registry** — `extensions.py points`, generated from existing
+   files; pure derivation, zero behavior change, and everything after
+   validates against it.
+5. **Manifest normalization** — compile the sugar keys into decoration/hook
+   records; add `decorations --target`; keep v1 queries as aliases; converge
+   core task prose on the one idiom (§5.6).
+6. **Dispatcher v1** — event envelope + `validate`/`enqueue` verbs inside the
+   artifact hook (the seed exists); `annotate`/`propose` land with the first
+   consumer.
+7. **Scout vocabulary unification** — skills-manifest `decorates:` values
+   become component addresses (§5.4); vocabulary change only.
+8. **Conformance suite + scaffold** — the §12 lints and templates;
+   `/fab7-sdlc:extend scaffold <name>` emits a pre-wired extension.
+
+Then the new reference extensions: **`plan-sync`** (first hook consumer, and
+the test of open question 6), then **`ui-mock`**.
+
+## 12. Extension developer contract — templates & conformance (v2)
+
+### Package layout
+
+```text
+ext/<name>/
+  extension.yaml      # manifest: identity + decorations + hooks + setup (§3)
+  skill/SKILL.md      # agent-facing knowledge; MUST include a "Degraded path" section
+  tasks/*.md          # task-contract files for every added command
+  scripts/            # {ext}-addressed code; imports no core module
+  config/             # provider defaults (env-overridable)
+  tests/              # the extension's own tests + a conformance invocation
+  evals/              # optional eval cases
+  README.md           # the human walkthrough (core README never carries it)
+```
+
+### The contract (three sentences)
+
+1. Reference your own files through `{ext}` (§4.5).
+2. Write state only under `.fab7/sdlc/x/<name>/` / `~/.fab7/sdlc/x/<name>/`.
+3. Decorations may add rigor and capability, never remove either (§5.0).
+
+### Conformance suite (shipped by core, run by every extension's CI)
+
+| Level | Checks |
+|---|---|
+| **L0 manifest** | `validate_artifacts.py --type extension` passes; `requires_core` satisfiable; sha-pinned source for non-bundled |
+| **L1 hygiene** | `{ext}` path lint (no bare relative self-references); state-dir lint (nothing written into the ext folder); no core-module imports |
+| **L2 algebra** | every decoration's target×mode exists in the points registry; declared `trust_tier` covers every mode used; no `<ext>:`-prefixed targets |
+| **L3 behavior** | skill/SKILL.md has a Degraded path section and a test exercises it; teardown reverses setup (enable→disable leaves no trace); own tests green |
+| **L4 evals** | extension eval cases pass (optional but expected for bundled) |
+
+### Scaffold
+
+`/fab7-sdlc:extend scaffold <name>` emits the layout above pre-wired to run
+the conformance suite, in one of two shapes — the poles proven by the shipped
+reference extensions (§9):
+
+- **Provider template** (the `skills-discover` pole): fill a slot, add a
+  command or two, document the degraded path. T1, no setup, a morning's work.
+- **Citizen template** (the `code-graph` pole): setup questions, gate
+  strengthening, evidence provision, own artifact type + validator, a
+  `validate` hook. T2 — one worked example of every socket class.

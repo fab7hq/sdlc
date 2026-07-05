@@ -23,8 +23,8 @@ Path -> contract inference:
   skills/manifest.yaml             -> skills-manifest
   improvements/*.yaml              -> proposal
   retros/*.retro.yaml              -> retro
-  graph/seams.yaml                 -> seams
-  (anything else)                  -> no-op
+  (anything else)                  -> no-op (extension artifacts under x/<name>/
+                                     validate via their manifest, not core here)
 
 Protocol: reads tool-call JSON on stdin; exit 0 = silent pass, exit 2 with a
 message on stderr = feedback shown to the agent. Never blocks non-.fab7/sdlc work.
@@ -61,8 +61,6 @@ def _infer_type(rel):
         return "ledger"
     if base == "manifest.yaml" and "/skills/" in ("/" + rel):
         return "skills-manifest"
-    if base == "seams.yaml" and "/graph/" in ("/" + rel):
-        return "seams"
     if "/improvements/" in ("/" + rel) and base.endswith(".yaml"):
         return "proposal"
     if "/retros/" in ("/" + rel) and base.endswith(".retro.yaml"):

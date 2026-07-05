@@ -12,7 +12,7 @@
   <a href="https://github.com/fab7hq/sdlc/releases"><img src="https://img.shields.io/badge/version-0.1.0-orange.svg?style=flat" alt="Version"></a>
 </p>
 
-Give your AI coding agents a real SDLC: durable artifacts, enforced gates, independent review, cross-repo memory, and lessons that compound over time — instead of one long chat that forgets, skips review, and repeats its mistakes.
+Give your AI coding agents a real SDLC: durable artifacts, enforced gates, independent review, and lessons that compound over time — instead of one long chat that forgets, skips review, and repeats its mistakes.
 
 Fab7 SDLC is the first fabric woven by **Fab7** — the discipline your AI agents wear to ship well-made work.
 
@@ -28,7 +28,6 @@ An AI agent in a raw chat is powerful but ungoverned. Left alone it will:
 - Skip critical steps: review, validation evidence, rollback plans.
 - Edit outside its lane: touch files no one scoped it to.
 - Repeat mistakes: the same bug class escapes review sprint after sprint.
-- See only one repo: no idea how a change ripples across the services around it.
 
 Fab7 SDLC turns chat-driven work into a governed pipeline:
 
@@ -38,7 +37,7 @@ Fab7 SDLC turns chat-driven work into a governed pipeline:
 | "Looks done" | Deterministic gates validated by a checker, not by eye |
 | Edits anywhere | Write scopes enforced by a hook |
 | Mistakes forgotten | Retro must extract lessons; recurring ones propose a fix to the skill itself |
-| One repo | A cross-repo code graph you can `/fab7-sdlc:explore` |
+| Fixed capabilities | A sealed extension mechanism — extensions add commands, gate checks, and evidence without touching core |
 
 ```mermaid
 flowchart LR
@@ -76,9 +75,9 @@ The **Agents standard** target emits both Codex and Cursor adapters and an `AGEN
 - Specialized subagents: 14 named personas. Delegation spawns `subagent_type: fab7-sdlc-<role>` with an assignment packet and a strict result contract.
 - Mechanical enforcement: a pre-edit hook blocks writes outside a story's write scope; a post-edit hook auto-validates any `.fab7/sdlc/` artifact. The same two guards install natively into Claude Code, Codex, and Cursor.
 - Composes existing skills: review, security, validation, and research personas invoke native tools like `code-review`, `security-review`, `verify`/`run`, and `deep-research` as engines.
-- Skill discovery: Scout (the Capability Scout) runs an algorithm to find external skills matching your domain, decorating specialists. The candidate search is userland — the bundled, default-enabled `skills-discover` extension binds an external marketplace, while core keeps the trust gate, manifest, and quality bar (swap the extension to use a different provider; disable it and discovery falls back to inspection only).
+- Skill decoration with a human trust gate: Scout (the Capability Scout) maps vetted external skills onto the specialists a project needs. Core owns the governance — the quality bar, the manifest, and the `G_SKILLS_TRUST` sign-off; the candidate search itself comes from whichever enabled extension fills the `discovery-provider` capability slot (none enabled → discovery falls back to inspection only).
 - Compounds learning: three memory tiers (run, project, user). A retro must extract lessons; repeated waivers or failures propose a change and generate tests.
-- Cross-repo code graph: the bundled, default-enabled `code-graph` extension symlinks every repo with `fab7-sdlc` into one workspace. Ask `/fab7-sdlc:explore` to query across all repositories. (Core keeps only the zero-dep project registry the extension consumes — the graph itself is userland, docs/extensions.md §9.)
+- Extensible microkernel: core is a sealed kernel that only loads, enables, and disables extensions — it never names a specific one. Extensions live under `ext/<name>/`, self-describe via manifests and their own skill dirs and READMEs, and contribute commands, gate-strengthening checks, and evidence commands resolved at scan time. Core internals (components, events, hooks, decoration) are in [`docs/architecture.md`](docs/architecture.md); the extension system is in [`docs/extensions.md`](docs/extensions.md).
 - Human gates: high-risk gates (spend, safety, legal, production release, skill trust, skill evolution) require manual sign-off and are never resolved by automated inference.
 
 ---
@@ -95,7 +94,7 @@ Ask inside your agent interface:
 
 > Use Fab7 SDLC to resume — reconcile the ledger and tell me the next action.
 
-Or use slash commands: `/fab7-sdlc:route`, `/fab7-sdlc:discover-skills`, `/fab7-sdlc:develop-story`, `/fab7-sdlc:qa-gate`, `/fab7-sdlc:retro`, `/fab7-sdlc:explore`.
+Or use slash commands: `/fab7-sdlc:route`, `/fab7-sdlc:discover-skills`, `/fab7-sdlc:develop-story`, `/fab7-sdlc:qa-gate`, `/fab7-sdlc:retro`, `/fab7-sdlc:extend`.
 
 ### End-to-End Sprint Workflow
 
@@ -134,32 +133,15 @@ python3 scripts/validate_artifacts.py --type retro  .fab7/sdlc/retros/sprint-2.r
 
 A retro must produce a validated `<scope>.retro.yaml` with at least one lesson detailing the mistake, the lesson, and a follow-up action. Lessons are stored in `.fab7/sdlc/memory/lessons.yaml`. When a mistake recurs, the `tune-skill` script proposes a skill adjustment and generates a regression test.
 
-### Exploring Across Repositories
+### Extensions
 
-Every repository that installs `fab7-sdlc` is linked into a unified workspace. Ask questions from any repository:
-
-> /fab7-sdlc:explore how does token refresh work across our services
-
-```mermaid
-flowchart TD
-    A[repoA] -->|install: register + symlink| W
-    B[repoB] -->|install: register + symlink| W
-    C[repoC] -->|install: register + symlink| W
-    W["~/.fab7/sdlc/x/code-graph/workspace/"] -->|codegraph init · or built-in scan| G[("cross-repo superset<br/>~/.fab7/sdlc/x/code-graph")]
-    Q["/fab7-sdlc:explore  &lt;question&gt;"] --> G
-    G --> ANS["answer citing repo/path,<br/>defined-in vs used-by, across all repos"]
-```
-
-Under the hood the bundled `code-graph` extension searches the index (which symbols are defined where, and who uses them), preferring MCP servers and falling back to a portable scan.
-
-Rebuild or explore the graph (the extension's engine, resolved at `<skill>/ext/code-graph/scripts/graph.py`):
+Optional capabilities load from extension manifests; core stays sealed and names no specific extension:
 
 ```bash
-python3 <skill>/ext/code-graph/scripts/graph.py build --global
-python3 <skill>/ext/code-graph/scripts/graph.py explore "how does X work"
+python3 scripts/extensions.py list   # what is registered and enabled
 ```
 
-The extension also strengthens single-repo governance: it verifies write scopes by blast radius (the `G2_SCOPE` strengthening) to catch overlapping modifications that path prefixes miss.
+Enabling and disabling goes through `/fab7-sdlc:extend` (which runs the extension's gated setup). An enabled extension contributes commands — invoked as `/fab7-sdlc:<ext>:<command>` or a granted flat alias — plus gate-strengthening checks and evidence commands, all resolved from manifests at scan time and rostered in the generated local index `.fab7/sdlc/extensions-index.md`. Each bundled extension ships its own walkthrough under `ext/<name>/README.md`; the mechanism is [`docs/extensions.md`](docs/extensions.md).
 
 ---
 

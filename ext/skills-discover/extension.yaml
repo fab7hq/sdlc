@@ -8,6 +8,9 @@ source: "fab7hq/skills-discover@bundled" # bundled with the skill; version-locke
 requires_tools:
   - {bin: npx, install_url: "https://github.com/vercel-labs/skills", optional: true}
 
+provides: [discovery-provider]           # capability slot (§5.6): core prose asks for
+                                         # "the enabled discovery provider" by slot, never by name
+
 contributes:
   commands:
     - {persona: capability_scout, command: find-skills,   task: tasks/find-skills.md,   alias: flat}
