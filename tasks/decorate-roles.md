@@ -25,7 +25,7 @@ Map the skills a human **approved** at `G_SKILLS_TRUST` to the personas and phas
 1. Load the manifest and select only entries whose `trust_decision` is `approved`. Skip any entry still `proposed`, `rejected`, or `deferred`.
 2. Confirm a **human** recorded each approval (decider + timestamp are non-empty). If an approval is implied but not recorded, treat the skill as not approved. **(elicit: true when the trust decision is not yet recorded)**
 3. For each approved skill, resolve its `decorates`/`phase` mapping against `agents/subagents.yaml` (tech-stack → John/Devin; testing → Quinn; security → Sam; design-system → Uma; deploy → Rex; business-domain → Mara).
-4. Install only after sign-off: run `npx skills add <owner/repo@skill>` for each approved skill, then record the resolved version/pin in the manifest entry.
+4. Install only after sign-off: install each approved skill through the enabled discovery provider's install command (bundled default: the `skills-discover` extension — see `references/extensions-index.md` for its invocation), then record the resolved version/pin in the manifest entry. With no provider enabled, an approved skill cannot be auto-installed — record it as approved-but-uninstalled and leave the persona on its base skill.
 5. Emit the `decorations` field — the approved skill IDs grouped by persona/phase — for the orchestrator to attach to matching assignment packets.
 6. Write the mapping back to the manifest (`status: approved`, `decorates`, `phase`, installed version). Leave non-approved entries untouched. **(elicit: false)**
 
@@ -33,7 +33,7 @@ Map the skills a human **approved** at `G_SKILLS_TRUST` to the personas and phas
 
 - An approval is not recorded by a named human → **HALT**; do not install or decorate. That is `G_SKILLS_TRUST`'s call.
 - An approved skill has no clean persona/phase mapping → record the ambiguity as an `open_decision`; do not attach it speculatively.
-- `npx skills add` fails or resolves an unexpected source → stop, record the discrepancy, and leave the skill undecorated.
+- The provider's install fails or resolves an unexpected source → stop, record the discrepancy, and leave the skill undecorated.
 
 ## Output contract
 

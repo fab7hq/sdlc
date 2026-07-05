@@ -10,6 +10,10 @@ Decided (brian, 2026-07-04): §4.3 aliases kept, conflicts handled by
 §2 bundled root = **copy-with-skill**, made safe by the path rules in §4.5.
 Decided (brian, 2026-07-05): §4.1 built-in extension names follow
 **`{noun}-{verb}`** — `skills-discover`, `plan-sync`, `ui-mock`.
+Decided (brian, 2026-07-05): **sealed core** — core carries only the ability
+to load/enable/disable extensions; core text/config/tasks never name a
+specific extension; extensions write only their own folders and core loads
+them at scan time (§1 corollary 3, §5.4, §5.6).
 
 ---
 
@@ -29,7 +33,7 @@ public extension API): if `code-graph` must use the same contribution points a
 third party would, core can never grow private shortcuts, and the mechanism
 stays honest.
 
-Two corollaries:
+Three corollaries:
 
 - **Zero-dep core.** Core runs on Python stdlib (+ optional PyYAML). Anything
   needing a third-party tool (`codegraph`, `npx skills`, `gh`, Stitch) is an
@@ -37,6 +41,14 @@ Two corollaries:
 - **Extensions add, never subtract.** An extension may strengthen a gate, add a
   command, contribute evidence. It can never waive a gate, write the ledger
   directly, or weaken any core invariant.
+- **Sealed core.** Core knows the *mechanism* (scan, trust, enable/disable,
+  overlay, capability slots), never a *member*: no core file — task, reference,
+  config, installer, persona — names a specific extension, bundled or not.
+  Core tasks address capabilities generically (e.g. "the enabled discovery
+  provider", "enabled extensions' `strengthens` checks for this gate"),
+  resolved at scan time from manifests. Extensions write only their own
+  folders (`ext/<name>/`, state under `x/<name>/`); anything core must load
+  about them is derived from manifests, never committed into core.
 
 ## 2. Layout
 
@@ -258,10 +270,14 @@ core's SKILL.md?
   namespaced skill** per ecosystem — e.g. `.claude/skills/fab7-sdlc-x-code-graph/`
   (own SKILL.md, own frontmatter description so the runtime triggers it
   natively). Uninstall/disable removes it. Core SKILL.md is never edited.
-- Additionally, gen.py maintains one marker-guarded **extensions index** —
-  `references/extensions-index.md` — one line per enabled extension (name,
-  commands, one-line usage). Ada loads it at `G0_PRECHECK`, so routing knows
-  `/fab7-sdlc:explore` exists without any core prose changing.
+- Additionally, gen.py maintains one marker-guarded **extensions index** — one
+  line per enabled extension (name, commands, one-line usage). Ada loads it at
+  `G0_PRECHECK`, so routing knows `/fab7-sdlc:explore` exists without any core
+  prose changing. **Location (sealed-core rule): generated local state**
+  (`.fab7/sdlc/extensions-index.md`, written at scan/enable alongside
+  `extensions.yaml`), NOT a committed core file — a committed
+  `references/extensions-index.md` made core churn with every bundled
+  extension and is removed.
 
 **[OPEN] context budget.** Each enabled extension adds a skill description +
 index line to what the agent may load. Lean: hard-cap the index line length,

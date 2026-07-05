@@ -7,12 +7,12 @@
 
 ## Purpose
 
-Order the `proposed` candidates that `discover-skills` produced so the `G_SKILLS_TRUST` human gate sees a defensible shortlist. Ranking is sourcing analysis, not approval: it sorts evidence by install count, source reputation, and stars. Nothing here installs a skill or overrides governance.
+Order the `proposed` candidates that `discover-skills` produced so the `G_SKILLS_TRUST` human gate sees a defensible shortlist. Ranking is sourcing analysis, not approval: it sorts evidence by install count, source reputation, and stars. Nothing here installs a skill or overrides governance. Ranking is provider-neutral — it sorts whatever candidates the manifest holds, regardless of which discovery provider (or inspection) produced them.
 
 ## Inputs
 
 - `.fab7/sdlc/skills/manifest.yaml` with one or more entries at `status: proposed`
-- The source-reputation allowlist and the quality thresholds used at discovery
+- The source-reputation allowlist and quality thresholds (`config/policy.yaml` `skills_trust`)
 - The `G_SKILLS_TRUST` human decision owner
 
 ## Preconditions
@@ -27,7 +27,7 @@ Order the `proposed` candidates that `discover-skills` produced so the `G_SKILLS
 3. Rank within each `decorates`/persona group, in this precedence: (a) source reputation — allowlisted owner first; (b) install count, descending; (c) stars, descending. Break ties by most recent maintained release.
 4. Record a one-line ranking rationale per candidate citing the deciding metric. Separate the observed metric from any assumption about fitness.
 5. Write the ordered list back into the manifest as a `rank` field per entry; keep `status: proposed` and leave `trust_decision` empty. **(elicit: false)**
-6. Stop at the trust gate. Do **not** run `npx skills add`. Hand the ranked manifest to `decorate-roles` only after `G_SKILLS_TRUST` sign-off.
+6. Stop at the trust gate. Do **not** install anything. Hand the ranked manifest to `decorate-roles` only after `G_SKILLS_TRUST` sign-off.
 
 ## HALT / Blocking conditions
 

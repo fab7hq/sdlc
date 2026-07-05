@@ -14,4 +14,5 @@ user-installed (`~/.fab7/sdlc/ext/`) and explicitly-enabled project extensions.
 | Extension | Commands | Purpose |
 |---|---|---|
 | `code-graph` | `/fab7-sdlc:explore`, `/fab7-sdlc:map-code`, `/fab7-sdlc:discover-seams` | Cross-repo code graph: blast-radius scopes, /fab7-sdlc:explore, seams |
+| `skills-discover` | `/fab7-sdlc:find-skills`, `/fab7-sdlc:install-skill` | Discovery provider: binds the find-skills marketplace so Scout can propose decorations |
 <!-- gen:end extensions-index -->

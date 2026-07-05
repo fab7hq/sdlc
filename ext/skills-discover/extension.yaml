@@ -1,0 +1,15 @@
+name: skills-discover
+version: 0.1.0
+description: "Discovery provider: binds the find-skills marketplace so Scout can propose decorations"
+requires_core: ">=0.1"
+trust_tier: 1                          # commands + T0 knowledge, no setup/hook code (§7)
+source: "fab7hq/skills-discover@bundled" # bundled with the skill; version-locked to the release (§8)
+
+requires_tools:
+  - {bin: npx, install_url: "https://github.com/vercel-labs/skills", optional: true}
+
+contributes:
+  commands:
+    - {persona: capability_scout, command: find-skills,   task: tasks/find-skills.md,   alias: flat}
+    - {persona: capability_scout, command: install-skill, task: tasks/install-skill.md, alias: flat}
+  skill: skill/                        # agent-facing knowledge (§5.4)

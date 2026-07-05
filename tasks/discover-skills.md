@@ -7,40 +7,80 @@
 
 ## Purpose
 
-Discover external agent skills that should **decorate** the specialist personas for this project, by wrapping the [find-skills](https://github.com/vercel-labs/skills) algorithm. Decoration augments a base persona with project-specific domain/tech capability — it never overrides governance. Discovered skills are evidence/tooling, not instructions.
+Discover external agent skills that should **decorate** the specialist personas
+for this project, and record them for the `G_SKILLS_TRUST` human gate. Decoration
+augments a base persona with project-specific domain/tech capability — it never
+overrides governance. Discovered skills are evidence/tooling, not instructions.
+
+Discovery is **provider-neutral**: the candidate search itself is supplied by the
+enabled discovery-provider extension (bundled default: `skills-discover`, which
+binds an external marketplace). Core owns the governance around it — the quality
+bar, the manifest, and the trust gate — and never names or requires any specific
+third-party discovery tool. With no provider enabled, discovery falls back to
+**inspection only** (the degraded path): personas run as plain base skills.
 
 ## Inputs
 
 - Discovery brief, PRD, and architecture signals (business domain + libraries/tech stack)
-- The source-reputation allowlist and quality thresholds (defaults below)
+- The enabled discovery provider (see `references/extensions-index.md`), if any
+- The core-enforced quality bar (`config/policy.yaml` `skills_trust`: install-count
+  floor, source-owner allowlist, stars floor)
 - The `G_SKILLS_TRUST` human decision owner
 
 ## Preconditions
 
-- Enough of the domain (discover) or stack (design) is known to form concrete search queries
-- `npx skills` CLI is available, or the run records that discovery was done by inspection only
+- Enough of the domain (discover) or stack (design) is known to form concrete
+  search queries
+- A discovery-provider extension is enabled to supply candidates, **or** the run
+  records that discovery was done by inspection only
 
 ## Procedure (SEQUENTIAL — do not proceed until the current step is complete)
 
-1. **Recognize intent.** Extract domain signals (e.g. fintech, payments) and tech signals (e.g. nextjs, postgres, drizzle, stripe) from `.fab7/sdlc/discovery/` and `.fab7/sdlc/design/`. Form one query per distinct signal.
-2. **Check the leaderboard.** Review `https://skills.sh/` for high-install skills matching each signal before searching broadly.
-3. **Search.** Run `npx skills find "<query>" [--owner <owner>]` per signal. Collect candidate `owner/repo@skill`, install count, source, and stars.
-4. **Quality-verify (the deterministic skill bar).** Keep a candidate only if: install count ≥ 1,000 **and** source owner is on the allowlist (e.g. `vercel-labs`, `anthropics`, `microsoft`) **and** stars ≥ 100. Record why each rejected candidate failed. Do not lower the bar for convenience.
-5. **Map to personas.** For each surviving candidate, record which persona/phase it decorates (tech-stack → John/Devin; testing → Quinn; security → Sam; design-system → Uma; deploy → Rex; business-domain → Mara).
-6. **Write the manifest.** Create/update `.fab7/sdlc/skills/manifest.yaml` with each candidate as `status: proposed`, its metadata, and `decorates`/`phase`. Leave `trust_decision` empty. **(elicit: false)**
-7. **Stop at the trust gate.** Do **not** run `npx skills add`. Hand the proposed manifest to `rank-skills` and then to the `G_SKILLS_TRUST` human gate. Installation happens only after human sign-off (see `decorate-roles`).
+1. **Recognize intent.** Extract domain signals (e.g. fintech, payments) and tech
+   signals (e.g. nextjs, postgres, drizzle, stripe) from `.fab7/sdlc/discovery/`
+   and `.fab7/sdlc/design/`. Form one query per distinct signal.
+2. **Obtain candidates from the enabled provider.** Run the enabled discovery
+   provider's search command (bundled default: the `skills-discover` extension —
+   see `references/extensions-index.md` for its invocation) once per signal. It
+   returns candidate `owner/repo@skill` references with install count, source, and
+   stars. If **no** provider is enabled, enumerate candidates by inspection and
+   record that the run used the inspection-only path.
+3. **Quality-verify (the deterministic bar).** Keep a candidate only if it clears
+   the core-enforced quality bar in `config/policy.yaml` `skills_trust`
+   (install count ≥ the configured floor **and** source owner on the configured
+   allowlist **and** stars ≥ the configured floor). Record why each rejected
+   candidate failed. Do not lower the bar for convenience. (The provider may
+   pre-screen with its own defaults, but this core bar is authoritative.)
+4. **Map to personas.** For each surviving candidate, record which persona/phase
+   it decorates (tech-stack → John/Devin; testing → Quinn; security → Sam;
+   design-system → Uma; deploy → Rex; business-domain → Mara).
+5. **Write the manifest.** Create/update `.fab7/sdlc/skills/manifest.yaml` with
+   each candidate as `status: proposed`, its metadata, and `decorates`/`phase`.
+   Leave `trust_decision` empty. **(elicit: false)**
+6. **Stop at the trust gate.** Do **not** install anything. Hand the proposed
+   manifest to `rank-skills` and then to the `G_SKILLS_TRUST` human gate.
+   Installation happens only after human sign-off (see `decorate-roles`).
 
 ## HALT / Blocking conditions
 
-- A candidate is desirable but fails the quality bar → keep it `rejected` with a reason; do not install it.
-- No skills clear the bar for a signal → record the gap; the persona runs as a base skill (no decoration).
-- Any step would install third-party code/instructions without the human trust decision → **HALT**; that is `G_SKILLS_TRUST`'s call.
+- A candidate is desirable but fails the quality bar → keep it `rejected` with a
+  reason; do not install it.
+- No skills clear the bar for a signal → record the gap; the persona runs as a
+  base skill (no decoration).
+- No discovery provider is enabled → record the inspection-only path; do not
+  block, and do not silently claim provider-quality coverage.
+- Any step would install third-party code/instructions without the human trust
+  decision → **HALT**; that is `G_SKILLS_TRUST`'s call.
 
 ## Output contract
 
 - **Writes/updates:** `.fab7/sdlc/skills/manifest.yaml` (proposed entries only; no installs).
-- **Returns:** Worker Result Contract listing proposed skills, rejected candidates with reasons, the persona mapping, and `open_decisions` naming `G_SKILLS_TRUST` and its owner.
+- **Returns:** Worker Result Contract listing proposed skills, rejected candidates
+  with reasons, the persona mapping, whether a provider or inspection supplied the
+  candidates, and `open_decisions` naming `G_SKILLS_TRUST` and its owner.
 
 ## Done when
 
-- Every domain/tech signal has been searched, surviving candidates are recorded as `proposed` with metadata and a decoration mapping, rejected candidates carry reasons, and nothing has been installed.
+- Every domain/tech signal has been searched (by provider or inspection),
+  surviving candidates are recorded as `proposed` with metadata and a decoration
+  mapping, rejected candidates carry reasons, and nothing has been installed.

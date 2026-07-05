@@ -1,0 +1,35 @@
+# skills-discover provider defaults — the find-skills BINDING lives here (AC2).
+#
+# This is the provider's own default search + quality guidance for the find-skills
+# marketplace (npx skills / skills.sh). It is DISTINCT from core's governance
+# quality bar in config/policy.yaml, which the validator enforces at G_SKILLS_TRUST
+# (docs/extensions.md §9 bootstrap rule — the vetting machinery stays core). This
+# file only shapes what the provider proposes; core still gates what is trusted.
+#
+# {ext}/scripts/find_skills.py reads this; swap the values (or shadow the whole
+# extension) to point discovery at a different marketplace or internal index.
+version: 1
+
+marketplace: "find-skills"
+leaderboard_url: "https://skills.sh/"
+provider_repo: "https://github.com/vercel-labs/skills"
+
+# The provider binding — the actual CLI the engine shells out to.
+search_cmd: "npx skills find"       # + "<query>" [--owner <owner>]
+install_cmd: "npx skills add"       # + "<owner/repo@skill>"
+
+# Provider default quality bar applied to candidates BEFORE they reach the human
+# trust gate. Mirrors core's config/policy.yaml defaults so a bundled install
+# behaves identically; a project may raise them without touching core.
+quality_bar:
+  install_count_min: 1000
+  stars_min: 100
+
+# Default source-reputation allowlist the provider searches/prefers. Owners a
+# project trusts to author skills; extend per project. Core's policy.yaml holds
+# the ENFORCED allowlist; this is the provider's search-time default.
+owner_allowlist:
+  - vercel-labs
+  - anthropics
+  - anthropic
+  - microsoft
