@@ -90,6 +90,7 @@ Rules:
 | Ada | `handoff` | `tasks/write-handoff.md` | `.fab7/sdlc/handoffs/<name>.md` | G6_STATUS |
 | Ada | `resume` | `tasks/resume.md` | Reconciled ledger + lowest-unmet-gate resume point | G0_PRECHECK |
 | Ada | `audit` | `tasks/audit.md` | Classified audit findings | audit |
+| Ada | `extend` | `tasks/extend.md` | Extension enable/disable result + updated `.fab7/sdlc/extensions.yaml` | G_SKILLS_TRUST |
 
 ## Decoration Layer
 

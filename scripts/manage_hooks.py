@@ -45,7 +45,7 @@ SPECS = {
         "extra": {},
         "events": [
             ("PreToolUse", "Edit|Write|NotebookEdit|MultiEdit", "scope_guard.py"),
-            ("PostToolUse", "Edit|Write|MultiEdit", "artifact_guard.py"),
+            ("PostToolUse", "Edit|Write|NotebookEdit|MultiEdit", "artifact_guard.py"),
         ],
     },
     "codex": {

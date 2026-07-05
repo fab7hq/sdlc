@@ -18,6 +18,8 @@ Write each artifact to its default location under `.fab7/sdlc/` (see the Artifac
 | Handoff | `.fab7/sdlc/handoffs/<name>.md` |
 | Review Report | `.fab7/sdlc/reviews/<id>.md` |
 | Risk Profile | `.fab7/sdlc/reviews/<id>.risk.md` |
+| NFR Assessment | `.fab7/sdlc/reviews/<id>.nfr.md` |
+| Threat Model | `.fab7/sdlc/reviews/<id>.threat.md` |
 | QA Gate | `.fab7/sdlc/reviews/<id>.gate.yaml` |
 | Validation Record | `.fab7/sdlc/validation/<id>.md` |
 | Release Record | `.fab7/sdlc/releases/<id>.md` |
@@ -29,6 +31,9 @@ Write each artifact to its default location under `.fab7/sdlc/` (see the Artifac
 | Project Memory | `.fab7/sdlc/memory/{validation-commands,invariants,waivers,lessons}.yaml` |
 | User Profile | `~/.fab7/sdlc/profile.yaml` |
 | Extension Manifest | `ext/<name>/extension.yaml` |
+| Extension State | `.fab7/sdlc/extensions.yaml` |
+
+Extension State (`.fab7/sdlc/extensions.yaml`, written by `extend`) has no template block here — its canonical shape lives in `docs/extensions.md` §6 (Per-project state).
 
 Code-graph state (manifest, index, seams) is **not** a core artifact — it is
 produced by the bundled `code-graph` extension under its namespaced dirs
@@ -485,6 +490,63 @@ Owner: Quinn (Test Architect). Output of `risk-profile`. Score = probability x i
 ## Top Risks & Mitigations
 
 ## Residual Risk
+```
+
+## NFR Assessment
+
+Owner: Quinn (Test Architect). Output of `nfr-assess`. Advisory input to `G4_REVIEW` — it does not hard-block. Status per attribute: `PASS` (target met with evidence), `CONCERNS` (gap or unverified target), `FAIL` (target violated).
+
+```markdown
+# NFR Assessment: <id>
+
+## Story & Targets
+- Story:
+- Declared NFR targets:      <!-- unknown targets stay unknown; never invent a threshold -->
+
+## Attributes
+| Attribute | Status | Evidence |
+|---|---|---|
+| security | | |
+| performance | | |
+| reliability | | |
+| maintainability | | |
+
+## Gaps & Recommended Follow-Ups
+
+## Targets Needing a Human
+| Target | Owner |
+|---|---|
+<!-- targets only a human can set or waive; never inferred -->
+```
+
+## Threat Model
+
+Owner: Sam (Security Reviewer). Output of `threat-model`. Feeds `G4_REVIEW`. Every residual risk is classified (`decision_needed | patch | defer | dismiss`) — unresolved security risk is a decision blocker, never silently dismissed.
+
+```markdown
+# Threat Model: <id>
+
+## Assets
+<!-- what an attacker would want: data, credentials, capabilities, high-impact state -->
+
+## Entry Points
+<!-- where untrusted input enters: requests, params, files, queues, model/tool output -->
+
+## Trust Boundaries
+
+## Threats & Required Invariants
+| Boundary | Threat | Security Invariant That Must Hold |
+|---|---|---|
+
+## Residual Risk
+| Finding | Classification | Reason |
+|---|---|---|
+<!-- Classification: decision_needed | patch | defer | dismiss (with reason) -->
+
+## Human Security Decisions
+| Decision | Owner |
+|---|---|
+<!-- never accepted by inference -->
 ```
 
 ## QA Gate

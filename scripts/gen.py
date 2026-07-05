@@ -28,13 +28,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from validate_artifacts import load_data  # noqa: E402
+from validate_artifacts import fail, load_data  # noqa: E402
 
 REGISTRY = os.path.join(ROOT, "agents", "subagents.yaml")
 
@@ -44,11 +45,72 @@ def cell(text):
     return str(text or "").replace("|", "\\|").replace("\n", " ").strip()
 
 
-def load_roles():
-    data = load_data(REGISTRY) or {}
-    roles = data.get("roles") or {}
+# Plain YAML scalars that need no quoting: start with a letter and use only
+# characters that can never open a YAML construct, start a comment, or end a
+# key (no ":", "#", leading indicators, tabs, non-ASCII punctuation, ...).
+_YAML_PLAIN = re.compile(r"^[A-Za-z][A-Za-z0-9 ,;._/()+'-]*$")
+# Plain scalars YAML would type-coerce away from a string.
+_YAML_RESERVED = frozenset(("true", "false", "null", "yes", "no", "on", "off"))
+
+
+def yaml_str(text):
+    """Quote a scalar for safe use as a YAML frontmatter value.
+
+    Values that are plainly safe are emitted as-is (byte-stable with prior
+    output); anything else — e.g. a summary containing ": " — is JSON-encoded,
+    which is a valid YAML double-quoted scalar."""
+    s = str(text or "").replace("\n", " ").strip()
+    if _YAML_PLAIN.match(s) and s.lower() not in _YAML_RESERVED:
+        return s
+    return json.dumps(s, ensure_ascii=False)
+
+
+# Registry shape gen depends on, derived from what the emitters consume:
+# every role needs these fields non-empty, and every command entry needs the
+# four fields the command/prompt emitters read (STORY-002 AC5, option B).
+REQUIRED_ROLE_FIELDS = ("display_name", "phase", "use_when", "commands")
+REQUIRED_COMMAND_FIELDS = ("command", "task", "summary", "output")
+
+
+def registry_defects(data):
+    """Return human-readable shape defects in a loaded registry (empty = valid)."""
+    if not isinstance(data, dict) or not data:
+        return ["registry is not a mapping"]
+    roles = data.get("roles")
+    if not isinstance(roles, dict) or not roles:
+        return ["roles mapping missing or empty"]
+    defects = []
+    for key, role in roles.items():
+        if not isinstance(role, dict):
+            defects.append(f"role {key!r} is not a mapping")
+            continue
+        for field in REQUIRED_ROLE_FIELDS:
+            if not role.get(field):
+                defects.append(f"role {key!r} missing {field}")
+        for i, cmd in enumerate(role.get("commands") or [], 1):
+            if not isinstance(cmd, dict):
+                defects.append(f"role {key!r} command #{i} is not a mapping")
+                continue
+            for field in REQUIRED_COMMAND_FIELDS:
+                if not cmd.get(field):
+                    defects.append(f"role {key!r} command #{i} missing {field}")
+    return defects
+
+
+def load_roles(path=None):
+    """Load the canonical registry, refusing to proceed if it is malformed.
+
+    Every gen entrypoint (doc tables, --check, every --target, and therefore
+    install.sh) goes through here, so generation can never run silently from a
+    registry missing what the emitters read: fail loud, non-zero, naming the
+    file and each defect."""
+    path = path or REGISTRY
+    data = load_data(path) or {}
+    defects = registry_defects(data)
+    if defects:
+        fail(f"malformed registry {path}: " + "; ".join(defects))
     # Deterministic order = registry order (PyYAML preserves insertion order).
-    return list(roles.items())
+    return list(data["roles"].items())
 
 
 # --------------------------------------------------------------------------- #
@@ -97,8 +159,8 @@ def agent_md(role_key, role):
     """Claude Code subagent: YAML frontmatter + shared body."""
     return "\n".join([
         "---",
-        f"name: {_subagent_name(role_key)}",
-        f"description: {role.get('use_when', '').strip()}",
+        f"name: {yaml_str(_subagent_name(role_key))}",
+        f"description: {yaml_str(role.get('use_when', ''))}",
         "---", "",
         subagent_body(role_key, role),
     ])
@@ -125,7 +187,7 @@ def command_md(role_key, role, cmd):
     """Claude Code slash command: YAML frontmatter + shared steps."""
     return "\n".join([
         "---",
-        f"description: {cmd.get('summary', '').strip()}",
+        f"description: {yaml_str(cmd.get('summary', ''))}",
         "---", "",
         _command_steps(role_key, role, cmd),
     ])
@@ -169,7 +231,7 @@ def codex_prompt_md(role_key, role, cmd):
     these land in HOME/.codex/prompts/ and are invoked as `/fab7-sdlc-<command>`."""
     return "\n".join([
         "---",
-        f"description: {cmd.get('summary', '').strip()}",
+        f"description: {yaml_str(cmd.get('summary', ''))}",
         "argument-hint: [extra context]",
         "---", "",
         _command_steps(role_key, role, cmd),
@@ -184,8 +246,8 @@ def cursor_agent_md(role_key, role):
     (name, description, model, readonly, is_background) + shared body."""
     return "\n".join([
         "---",
-        f"name: {_subagent_name(role_key)}",
-        f"description: {role.get('use_when', '').strip()}",
+        f"name: {yaml_str(_subagent_name(role_key))}",
+        f"description: {yaml_str(role.get('use_when', ''))}",
         "model: inherit",
         "---", "",
         subagent_body(role_key, role),
@@ -204,7 +266,7 @@ def cursor_rule_mdc():
     discovery pointer, the Cursor analogue of the AGENTS.md pointer block."""
     return "\n".join([
         "---",
-        "description: Fab7 SDLC — SDLC control plane for AI agents",
+        f"description: {yaml_str('Fab7 SDLC — SDLC control plane for AI agents')}",
         "alwaysApply: true",
         "---", "",
         "A fab7-sdlc skill is installed at `.agents/skills/fab7-sdlc`. Load",
@@ -374,8 +436,8 @@ def _ext_command_steps(cmd):
 def _ext_claude_command(cmd):
     return "\n".join([
         "---",
-        f"description: {cell(cmd.get('summary', ''))}",
-        f"_fab7_sdlc_ext: {cmd['ext']}",
+        f"description: {yaml_str(cmd.get('summary', ''))}",
+        f"_fab7_sdlc_ext: {yaml_str(cmd['ext'])}",
         "---", "",
         _ext_command_steps(cmd),
     ])
@@ -384,9 +446,9 @@ def _ext_claude_command(cmd):
 def _ext_codex_prompt(cmd):
     return "\n".join([
         "---",
-        f"description: {cell(cmd.get('summary', ''))}",
+        f"description: {yaml_str(cmd.get('summary', ''))}",
         "argument-hint: [extra context]",
-        f"_fab7_sdlc_ext: {cmd['ext']}",
+        f"_fab7_sdlc_ext: {yaml_str(cmd['ext'])}",
         "---", "",
         _ext_command_steps(cmd),
     ])

@@ -19,14 +19,18 @@ def write(path, text):
         fh.write(text)
 
 
-def run_hook(script, payload, env=None):
+def run_hook_raw(script, stdin_text, env=None):
     e = dict(os.environ)
     e["FAB7_SDLC_RUN_ID"] = "test"
     if env:
         e.update(env)
-    proc = subprocess.run([sys.executable, script], input=json.dumps(payload),
+    proc = subprocess.run([sys.executable, script], input=stdin_text,
                           capture_output=True, text=True, env=e)
     return proc.returncode, proc.stderr
+
+
+def run_hook(script, payload, env=None):
+    return run_hook_raw(script, json.dumps(payload), env=env)
 
 
 LEDGER = """
@@ -66,10 +70,73 @@ class TestScopeGuard(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_no_ledger_allows(self):
+        # A MISSING ledger is not governed state — stays non-blocking even under
+        # the fail-closed default (brian's REV-003 F1 option-B ruling).
         empty = tempfile.mkdtemp()
         code, _ = run_hook(SCOPE_GUARD, {"tool_name": "Edit", "cwd": empty,
                                          "tool_input": {"file_path": os.path.join(empty, "a.py")}})
         self.assertEqual(code, 0)
+
+    # --- fail-closed on unreadable governed state (REV-003 F1/F7) ---------- #
+    def _corrupt_ledger(self):
+        write(os.path.join(self.d, ".fab7/sdlc/status.yaml"), "stories: {unclosed\n")
+
+    def test_unparseable_ledger_blocks(self):
+        self._corrupt_ledger()
+        code, err = run_hook(SCOPE_GUARD, self._payload(os.path.join(self.d, "src/other/x.py")))
+        self.assertEqual(code, 2)
+        self.assertIn("status.yaml", err)  # names the corrupt file
+        self.assertIn("FAB7_SCOPE_GUARD_FAIL_OPEN", err)  # names the bypass
+
+    def test_unparseable_ledger_bypass_allows(self):
+        self._corrupt_ledger()
+        code, err = run_hook(SCOPE_GUARD, self._payload(os.path.join(self.d, "src/other/x.py")),
+                             env={"FAB7_SCOPE_GUARD_FAIL_OPEN": "1"})
+        self.assertEqual(code, 0)
+        self.assertIn("warning", err)  # bypass still warns on stderr
+
+    def test_unparseable_payload_blocks(self):
+        code, err = run_hook_raw(SCOPE_GUARD, "not json {{{")
+        self.assertEqual(code, 2)
+        self.assertIn("FAB7_SCOPE_GUARD_FAIL_OPEN", err)  # names the bypass
+
+    def test_unparseable_payload_bypass_allows(self):
+        code, err = run_hook_raw(SCOPE_GUARD, "not json {{{",
+                                 env={"FAB7_SCOPE_GUARD_FAIL_OPEN": "1"})
+        self.assertEqual(code, 0)
+        self.assertIn("warning", err)
+
+    # --- fail-closed must not depend on PyYAML (REV-007 NF-1) --------------- #
+    def _shim_out_pyyaml(self):
+        """PYTHONPATH dir whose yaml.py raises, forcing the mini-YAML fallback."""
+        shim = tempfile.mkdtemp()
+        write(os.path.join(shim, "yaml.py"),
+              "raise ModuleNotFoundError('yaml shimmed out for test')\n")
+        return {"PYTHONPATH": shim}
+
+    def test_fallback_parser_corrupt_ledger_blocks(self):
+        # Under the mini-YAML fallback corrupt YAML may misparse into a scalar
+        # instead of raising; the guard must still block on the wrong shape.
+        write(os.path.join(self.d, ".fab7/sdlc/status.yaml"), "just a scalar line\n")
+        code, err = run_hook(SCOPE_GUARD, self._payload(os.path.join(self.d, "src/other/x.py")),
+                             env=self._shim_out_pyyaml())
+        self.assertEqual(code, 2)
+        self.assertIn("status.yaml", err)
+        self.assertIn("FAB7_SCOPE_GUARD_FAIL_OPEN", err)
+
+    def test_fallback_parser_nondict_stories_blocks(self):
+        write(os.path.join(self.d, ".fab7/sdlc/status.yaml"), 'stories: "not a mapping"\n')
+        code, err = run_hook(SCOPE_GUARD, self._payload(os.path.join(self.d, "src/other/x.py")),
+                             env=self._shim_out_pyyaml())
+        self.assertEqual(code, 2)
+        self.assertIn("stories", err)
+
+    def test_fallback_parser_valid_ledger_semantics_unchanged(self):
+        env = self._shim_out_pyyaml()
+        code, _ = run_hook(SCOPE_GUARD, self._payload(os.path.join(self.d, "src/app/main.py")), env=env)
+        self.assertEqual(code, 0)
+        code, _ = run_hook(SCOPE_GUARD, self._payload(os.path.join(self.d, "src/other/x.py")), env=env)
+        self.assertEqual(code, 2)
 
     def test_kill_switch_allows(self):
         code, _ = run_hook(SCOPE_GUARD, self._payload(os.path.join(self.d, "src/other/x.py")),

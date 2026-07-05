@@ -7,10 +7,25 @@ NotebookEdit it checks the target path against the union of write scopes of the
 stories currently `in-progress` in the nearest `.fab7/sdlc/status.yaml`, and blocks
 edits outside that scope.
 
-Fails OPEN by design: no ledger, no in-progress story, an unparseable ledger, or
-the kill-switch `FAB7_SDLC_SCOPE_GUARD=off` all ALLOW — the guard only ever blocks
-when it is certain an active story's scope excludes the path. This keeps the hook
-from ever wedging a repo that isn't running fab7-sdlc.
+Failure policy (fail CLOSED when governed state exists but is unreadable —
+brian's REV-003 F1 option-B ruling):
+  - an EXISTING but unparseable ledger (`.fab7/sdlc/status.yaml` present, YAML
+    parse fails) BLOCKS (exit 2), naming the corrupt file;
+  - an EXISTING ledger that parses to the wrong shape (not a mapping, missing
+    `stories`, or a non-mapping `stories`) BLOCKS the same way — the mini-YAML
+    fallback can "successfully" misparse corrupt YAML instead of raising, so
+    contract shape is checked, not just parse success (REV-007 NF-1);
+  - an unparseable hook payload (stdin is not valid JSON) BLOCKS (exit 2);
+  - any unexpected error after governed state was located BLOCKS rather than
+    crashing non-blockingly (REV-007 NF-1);
+  - a MISSING ledger still ALLOWS — projects that aren't running fab7-sdlc
+    must never be wedged by the hook;
+  - no in-progress story, or the kill-switch `FAB7_SDLC_SCOPE_GUARD=off`,
+    ALLOWS as before;
+  - an unimportable validator (broken skill install) still fails open.
+Bypass: set `FAB7_SCOPE_GUARD_FAIL_OPEN=1` to restore the old fail-open
+behavior for the two blocking cases above — the write is allowed and a warning
+is printed to stderr. Use it only where a deployment genuinely needs fail-open.
 
 Wire-up (settings.json), managed by install.sh --hooks:
   PreToolUse matcher "Edit|Write|NotebookEdit" -> command
@@ -48,6 +63,21 @@ def _allow():
 def _deny(msg):
     print(msg, file=sys.stderr)
     sys.exit(DENY)
+
+
+def _fail_closed(reason):
+    """Governed state exists but is unreadable — block (brian's REV-003 F1
+    option-B ruling), unless the explicit FAB7_SCOPE_GUARD_FAIL_OPEN=1 bypass
+    restores the old fail-open behavior (allow with a warning on stderr)."""
+    if os.environ.get("FAB7_SCOPE_GUARD_FAIL_OPEN", "") == "1":
+        print(f"fab7-sdlc scope guard warning: {reason} — allowing anyway "
+              "(FAB7_SCOPE_GUARD_FAIL_OPEN=1 bypass active).", file=sys.stderr)
+        _allow()
+    _deny(
+        f"fab7-sdlc scope guard: {reason}. Blocking because scope cannot be "
+        "verified (fail-closed). Fix the input, or set FAB7_SCOPE_GUARD_FAIL_OPEN=1 "
+        "to bypass with fail-open behavior if this deployment requires it."
+    )
 
 
 def _find_ledger(start):
@@ -129,8 +159,9 @@ def main():
         _allow()
     try:
         payload = json.load(sys.stdin)
-    except Exception:  # noqa: BLE001 - malformed payload: fail open
-        _allow()
+    except Exception:  # noqa: BLE001 - malformed payload: fail closed (F1)
+        _fail_closed("hook payload on stdin is not parseable JSON, so the "
+                     "write target cannot be determined")
 
     tool = payload.get("tool_name") or payload.get("tool") or ""
     if tool not in EDIT_TOOLS:
@@ -150,10 +181,22 @@ def main():
 
     try:
         ledger = load_data(ledger_path) or {}
-    except Exception:  # noqa: BLE001 - unparseable ledger: fail open
-        _allow()
+    except Exception:  # noqa: BLE001 - existing but unparseable ledger: fail closed (F1)
+        _fail_closed(f"ledger {ledger_path} exists but is not parseable YAML, "
+                     "so write scopes cannot be verified")
 
+    # The mini-YAML fallback (no PyYAML) can misparse corrupt YAML into a
+    # scalar or a stray mapping instead of raising — treat a ledger whose parse
+    # violates the contract shape (not a mapping, no 'stories' key, or a
+    # non-mapping 'stories') exactly like an unparseable one (REV-007 NF-1).
+    if not isinstance(ledger, dict) or "stories" not in ledger:
+        _fail_closed(f"ledger {ledger_path} exists but did not parse to a "
+                     "ledger-shaped mapping (no 'stories'), so write scopes "
+                     "cannot be verified")
     stories = ledger.get("stories") or {}
+    if not isinstance(stories, dict):
+        _fail_closed(f"ledger {ledger_path} exists but its 'stories' entry is "
+                     "not a mapping, so write scopes cannot be verified")
     active = {sid: s for sid, s in stories.items()
              if isinstance(s, dict) and s.get("status") == "in-progress"}
     if not active:
@@ -189,4 +232,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - crash = fail closed, not exit 1 (REV-007 NF-1)
+        _fail_closed(f"unexpected error while verifying write scope ({exc.__class__.__name__}: {exc})")

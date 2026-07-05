@@ -395,8 +395,17 @@ fi
 # Generate the Claude Code environment adapters (subagents + slash commands) for
 # this install. These are per-install and per-environment (not committed to the
 # skill repo), generated from the canonical registry for the target you picked.
+gen_adapters() { # <gen.py path> <gen args...> — abort install on a hard gen failure
+  # Exit >= 2 means gen refused to run (e.g. malformed registry) and emitted no
+  # adapters: fail the install loud. Exit 1 (a mis-authored extension was
+  # skipped) keeps going — core adapters still generated, gen printed why.
+  local rc=0
+  python3 "$@" || rc=$?
+  [ "$rc" -ge 2 ] && die "adapter generation failed — see the error above"
+  return "$rc"
+}
 if [ "$TARGET_CLAUDE" -eq 1 ] && command -v python3 >/dev/null 2>&1; then
-  python3 "$CLAUDE_DEST/scripts/gen.py" --target claude --out "$ROOT" \
+  gen_adapters "$CLAUDE_DEST/scripts/gen.py" --target claude --out "$ROOT" \
     && ok "generated Claude Code adapters under $ROOT/.claude/"
 fi
 
@@ -404,11 +413,11 @@ fi
 # .agents/skills payload, so gen.py runs from $AGENTS_DEST. Codex slash commands
 # are global-only (Codex ignores project prompt dirs), so they land in ~/.codex.
 if [ "$EMIT_CODEX" -eq 1 ] && command -v python3 >/dev/null 2>&1; then
-  python3 "$AGENTS_DEST/scripts/gen.py" --target codex --out "$ROOT" --home "$HOME" \
+  gen_adapters "$AGENTS_DEST/scripts/gen.py" --target codex --out "$ROOT" --home "$HOME" \
     && ok "generated Codex adapters ($ROOT/.codex/ + $HOME/.codex/prompts/fab7-sdlc-*.md)"
 fi
 if [ "$EMIT_CURSOR" -eq 1 ] && command -v python3 >/dev/null 2>&1; then
-  python3 "$AGENTS_DEST/scripts/gen.py" --target cursor --out "$ROOT" \
+  gen_adapters "$AGENTS_DEST/scripts/gen.py" --target cursor --out "$ROOT" \
     && ok "generated Cursor adapters under $ROOT/.cursor/"
 fi
 

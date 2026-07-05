@@ -9,6 +9,7 @@ Two output kinds:
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,173 @@ class TestCursorAdapters(unittest.TestCase):
         md = gen.cursor_agent_md(*roles[0])
         self.assertTrue(md.startswith("---\n"))
         self.assertIn("model: inherit", md)
+
+
+class TestFrontmatterYaml(unittest.TestCase):
+    """STORY-002 AC6 — every generated frontmatter block parses as YAML.
+
+    Pins REV-002 F1: registry use_when/summary values containing ': ' used to
+    be emitted unquoted, yielding unparseable frontmatter in 12 adapters."""
+
+    # A role whose use_when and summary carry ': ' — the regression trigger.
+    COLON_ROLE = ("demo_role", {
+        "display_name": "Demo (Role)",
+        "phase": "build",
+        "use_when": "Decoration layer: spawn when the value carries a colon",
+        "commands": [{"command": "demo-run", "task": "tasks/demo.md",
+                      "summary": "Always the control plane: quote me",
+                      "output": "out.md"}],
+    })
+
+    @staticmethod
+    def _yaml():
+        try:
+            import yaml  # noqa: PLC0415
+            return yaml
+        except ImportError:
+            return None
+
+    def _assert_parses(self, yaml_mod, text, origin):
+        m = re.match(r"^---\n(.*?\n)---\n", text, re.S)
+        self.assertIsNotNone(m, f"{origin}: no frontmatter block")
+        try:
+            data = yaml_mod.safe_load(m.group(1))
+        except yaml_mod.YAMLError as exc:
+            self.fail(f"{origin}: frontmatter does not parse: {exc}")
+        self.assertIsInstance(data, dict, origin)
+        return data
+
+    def test_every_generated_frontmatter_block_parses(self):
+        yaml_mod = self._yaml()
+        if yaml_mod is None:
+            self.skipTest("PyYAML unavailable")
+        checked = 0
+        for target in sorted(gen.ADAPTER_OUTPUTS):
+            d, home = tempfile.mkdtemp(), tempfile.mkdtemp()
+            r = run("--target", target, "--out", d, "--home", home)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for root in (d, home):
+                for dirpath, _dirs, files in os.walk(root):
+                    for name in files:
+                        if not name.endswith((".md", ".mdc")):
+                            continue
+                        path = os.path.join(dirpath, name)
+                        text = open(path, encoding="utf-8").read()
+                        if not text.startswith("---\n"):
+                            continue  # Cursor commands are frontmatter-less
+                        self._assert_parses(yaml_mod, text, path)
+                        checked += 1
+        # The committed registry carries colon-bearing use_when/summary values,
+        # so this walk exercises the REV-002 defect on real data.
+        self.assertGreater(checked, 100)
+
+    def test_colon_bearing_values_survive_roundtrip(self):
+        yaml_mod = self._yaml()
+        if yaml_mod is None:
+            self.skipTest("PyYAML unavailable")
+        role_key, role = self.COLON_ROLE
+        cmd = role["commands"][0]
+        for origin, text, expect in (
+            ("agent_md", gen.agent_md(role_key, role), role["use_when"]),
+            ("cursor_agent_md", gen.cursor_agent_md(role_key, role), role["use_when"]),
+            ("command_md", gen.command_md(role_key, role, cmd), cmd["summary"]),
+            ("codex_prompt_md", gen.codex_prompt_md(role_key, role, cmd), cmd["summary"]),
+        ):
+            data = self._assert_parses(yaml_mod, text, origin)
+            self.assertEqual(data["description"], expect, origin)
+
+    def test_ext_emitters_quote_colon_summaries(self):
+        yaml_mod = self._yaml()
+        if yaml_mod is None:
+            self.skipTest("PyYAML unavailable")
+        cmd = {"ext": "demo", "persona": "", "command": "demo-run",
+               "task": "/abs/ext/demo/tasks/run.md",
+               "summary": "Run the demo: with a colon", "output": "out.md"}
+        for origin, text in (("_ext_claude_command", gen._ext_claude_command(cmd)),
+                             ("_ext_codex_prompt", gen._ext_codex_prompt(cmd))):
+            data = self._assert_parses(yaml_mod, text, origin)
+            self.assertEqual(data["description"], cmd["summary"], origin)
+            self.assertEqual(data["_fab7_sdlc_ext"], "demo", origin)
+
+    def test_yaml_str_quotes_only_when_needed(self):
+        # Plainly safe values stay byte-stable with prior output.
+        self.assertEqual(gen.yaml_str("Write a resumable handoff"), "Write a resumable handoff")
+        self.assertEqual(gen.yaml_str("a: b"), '"a: b"')
+        self.assertEqual(gen.yaml_str("true"), '"true"')
+        self.assertEqual(gen.yaml_str(""), '""')
+
+
+class TestRegistryValidation(unittest.TestCase):
+    """STORY-002 AC5 (option B, brian 2026-07-05) — generation refuses to run
+    from a malformed registry: non-zero exit naming the file and the defect."""
+
+    GOOD_REGISTRY = """\
+roles:
+  demo_role:
+    display_name: "Demo"
+    phase: "build"
+    use_when: "when testing"
+    commands:
+      - command: "demo"
+        task: "tasks/demo.md"
+        summary: "Run the demo"
+        output: "out.md"
+"""
+
+    def _registry(self, text):
+        path = os.path.join(tempfile.mkdtemp(), "subagents.yaml")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def _assert_refuses(self, text, *needles):
+        path = self._registry(text)
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf), self.assertRaises(SystemExit) as ctx:
+            gen.load_roles(path)
+        self.assertNotEqual(ctx.exception.code, 0)
+        msg = buf.getvalue()
+        self.assertIn(path, msg)
+        for needle in needles:
+            self.assertIn(needle, msg)
+
+    def test_missing_roles_key(self):
+        self._assert_refuses("version: 2\nusage: x\n", "roles mapping missing")
+
+    def test_empty_roles_mapping(self):
+        self._assert_refuses("roles: {}\n", "roles mapping missing or empty")
+
+    def test_role_missing_required_field(self):
+        text = self.GOOD_REGISTRY.replace('    use_when: "when testing"\n', "")
+        self._assert_refuses(text, "role 'demo_role' missing use_when")
+
+    def test_role_with_no_commands(self):
+        text = self.GOOD_REGISTRY.split("    commands:")[0]
+        self._assert_refuses(text, "role 'demo_role' missing commands")
+
+    def test_command_missing_required_field(self):
+        text = self.GOOD_REGISTRY.replace('        task: "tasks/demo.md"\n', "")
+        self._assert_refuses(text, "command #1 missing task")
+
+    def test_valid_registry_loads(self):
+        roles = gen.load_roles(self._registry(self.GOOD_REGISTRY))
+        self.assertEqual([k for k, _ in roles], ["demo_role"])
+
+    def test_committed_registry_is_valid(self):
+        self.assertEqual(gen.registry_defects(gen.load_data(gen.REGISTRY)), [])
+
+    def test_main_refuses_before_generating(self):
+        # Every entrypoint goes through load_roles(), so --target never emits a
+        # single adapter from a malformed registry.
+        bad = self._registry("roles: {}\n")
+        out = tempfile.mkdtemp()
+        buf = io.StringIO()
+        with unittest.mock.patch.object(gen, "REGISTRY", bad), \
+                contextlib.redirect_stderr(buf), \
+                self.assertRaises(SystemExit) as ctx:
+            gen.main(["--target", "claude", "--out", out])
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertFalse(os.path.isdir(os.path.join(out, ".claude")))
 
 
 class TestSharedBody(unittest.TestCase):

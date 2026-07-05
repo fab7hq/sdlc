@@ -86,7 +86,7 @@ roles:
         output: "Extension enable/disable result + updated .fab7/sdlc/extensions.yaml"
     dependencies:
       tasks: [route.md, gate-check.md, update-status.md, write-handoff.md, resume.md, audit.md, extend.md, execute-checklist.md]
-      checklists: [design-readiness-checklist.md, story-draft-checklist.md, story-dod-checklist.md, release-checklist.md]
+      checklists: [design-readiness-checklist.md, story-draft-checklist.md, story-dod-checklist.md, security-checklist.md, release-checklist.md]
       templates: [status-ledger, gate-record, handoff]
     required_inputs:
       - "User request and current ledger snapshot"

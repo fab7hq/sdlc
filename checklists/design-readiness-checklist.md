@@ -1,6 +1,6 @@
 # Checklist: design-readiness
 
-**Informs:** the design → plan transition (design is ready to slice into stories)
+**Informs gate:** `design-readiness` (the design → plan transition — design is ready to slice into stories)
 **Evaluates:** `.fab7/sdlc/design/prd.md`, `.fab7/sdlc/design/architecture.md`, `.fab7/sdlc/design/ux-spec.md` (if UX applies)
 **Run by:** `execute-checklist` (John / Paul before handing to Sol; Ada at the gate)
 **Pass rule:** every item passes or is recorded as a blocker. Any unresolved fail, or any unresolved human-decision item, means design is not ready — route back to the owning design role.

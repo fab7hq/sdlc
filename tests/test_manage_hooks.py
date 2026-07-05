@@ -20,7 +20,7 @@ def settings_with(*, extra_group=None, extra_hook_in_our_group=None):
         pre_hooks.append(extra_hook_in_our_group)
     hooks = {
         "PreToolUse": [{"matcher": "Edit|Write|NotebookEdit|MultiEdit", "hooks": pre_hooks}],
-        "PostToolUse": [{"matcher": "Edit|Write|MultiEdit",
+        "PostToolUse": [{"matcher": "Edit|Write|NotebookEdit|MultiEdit",
                          "hooks": [{"type": "command", "command": "python3 /skill/fab7-sdlc/hooks/artifact_guard.py", "_fab7_sdlc": True}]}],
     }
     if extra_group:

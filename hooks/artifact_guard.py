@@ -22,6 +22,7 @@ Path -> contract inference:
   reviews/*.gate.yaml              -> gate
   skills/manifest.yaml             -> skills-manifest
   improvements/*.yaml              -> proposal
+  retros/*.retro.yaml              -> retro
   graph/seams.yaml                 -> seams
   (anything else)                  -> no-op
 
