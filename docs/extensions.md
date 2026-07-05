@@ -2,12 +2,14 @@
 
 Status: **design draft** (not implemented) · Owner: brian
 Open edges are marked **[OPEN]** with the current lean. Nothing here is frozen
-until the loader ships; the reference extractions (`code-graph`, `find-skills`)
+until the loader ships; the reference extractions (`code-graph`, `skills-discover`)
 are the acceptance test for this design.
 
 Decided (brian, 2026-07-04): §4.3 aliases kept, conflicts handled by
 **materialized grants** · §5.5 events via the **single core dispatcher** ·
 §2 bundled root = **copy-with-skill**, made safe by the path rules in §4.5.
+Decided (brian, 2026-07-05): §4.1 built-in extension names follow
+**`{noun}-{verb}`** — `skills-discover`, `plan-sync`, `ui-mock`.
 
 ---
 
@@ -49,7 +51,7 @@ fab7-sdlc/
       tasks/  scripts/  config/ # fully self-contained
       skill/                    # optional agent-facing knowledge (see §5.4)
       tests/  evals/            # every extension carries its own
-    skills-discovery/                   # binds the find-skills algorithm
+    skills-discover/                    # binds the find-skills algorithm
       extension.yaml  ...
 ```
 
@@ -123,18 +125,29 @@ Kebab-case `[a-z][a-z0-9-]*`, unique per scan (precedence resolves same-name
 across roots). Reserved: `core`, `fab7`, `fab7-sdlc`, and every core persona
 `role_key`.
 
+**Built-in (bundled) extensions additionally follow `{noun}-{verb}`** — the
+name reads as "*verb* the *noun*": `code-graph` (graph the code),
+`skills-discover` (discover the skills), `plan-sync` (sync the plan),
+`ui-mock` (mock the UI). The noun is the **fab7 domain object** the extension
+acts on, never the external tool it binds (`github-sync` → `plan-sync`;
+Stitch → `ui-mock`) — tools are implementation detail and get swapped;
+the domain object is the stable identity. Kebab-case is the mechanical
+charset (this regex flows into skill dir names `fab7-sdlc-x-<ext>` and state
+dirs `x/<ext>/`); the noun-verb order is the convention. Third-party
+extensions are not bound by it.
+
 ### 4.2 Canonical names — one table
 
 | Thing | Canonical form | Example |
 |---|---|---|
 | Command (canonical) | `<ext>:<command>` | `code-graph:explore` |
 | Command (flat alias) | `<command>` if unclaimed | `/fab7-sdlc:explore` |
-| New persona/subagent | `fab7-sdlc-<ext>-<persona>` | `fab7-sdlc-github-sync-liaison` |
+| New persona/subagent | `fab7-sdlc-<ext>-<persona>` | `fab7-sdlc-plan-sync-liaison` |
 | Task reference | `ext:<ext>/tasks/<file>` | `ext:code-graph/tasks/explore.md` |
 | Artifact type | `<ext>:<type>` | `code-graph:seams` |
 | Project artifact dir | `.fab7/sdlc/x/<ext>/` | `.fab7/sdlc/x/code-graph/` |
 | Global state dir | `~/.fab7/sdlc/x/<ext>/` | `~/.fab7/sdlc/x/code-graph/graph/` |
-| Event names | `<ext>:<event>` | `github-sync:outbox_flushed` |
+| Event names | `<ext>:<event>` | `plan-sync:outbox_flushed` |
 | Env vars | `FAB7_SDLC_EXT_<NAME>_*` | `FAB7_SDLC_EXT_CODE_GRAPH_ENGINE` |
 | Hook/adapter tags | `_fab7_sdlc_ext: <ext>` | pruning marker in settings/hooks files |
 
@@ -262,7 +275,7 @@ Declarative subscriptions only — **no arbitrary code in the write path**:
 - `on: artifact:<type>` / `on: gate` / `on: status_change` → allowed `action`s:
   `enqueue` (append to `.fab7/sdlc/x/<ext>/outbox/`) or `validate` (run a declared
   validator). Network calls happen only in the extension's *commands* (e.g.
-  `/fab7-sdlc:github-sync:flush`), never inside hook execution.
+  `/fab7-sdlc:plan-sync:flush`), never inside hook execution.
 - **Dispatch (decided): single core dispatcher.** The settings files carry only
   core's two hook entries, ever; the artifact hook doubles as the dispatcher —
   after its own validation it reads the enabled manifests' subscriptions and
@@ -314,7 +327,7 @@ enabled: []                   # explicit enables (required for project-root exts
 disabled: [code-graph]        # opt-outs of default-enabled bundled/user exts
 config:
   code-graph: {engine: scan}
-  github-sync: {repo: fab7hq/sdlc, project: "Delivery"}
+  plan-sync: {repo: fab7hq/sdlc, project: "Delivery"}
 ```
 
 ## 7. Trust model
@@ -352,14 +365,21 @@ Security invariants (non-negotiable):
 | Extension | Kind(s) | Proves |
 |---|---|---|
 | `code-graph` (extract) | setup + commands + strengthens + artifacts | every mechanism; core visibly shrinks (installer loses the graph question; Scout loses explore/map-code/discover-seams; `scripts/graph.py` and `config/graph-providers.yaml` move) |
-| `skills-discovery` (extract, binds find-skills) | discovery provider + T0 knowledge | kills core's third-party requirement; bootstraps the marketplace path |
-| `github-sync` | events/outbox + commands + checklist item | bridge kind; ledger-wins truth model (inbound changes arrive as *proposals* routed through Ada) |
-| `stitch-mockup` | commands (Uma) | T1 command contribution; mockups land in `.fab7/sdlc/x/stitch-mockup/` as evidence for the human UX decision |
+| `skills-discover` (extract, binds find-skills) | discovery provider + T0 knowledge | kills core's third-party requirement; bootstraps the marketplace path |
+| `plan-sync` (binds GitHub) | events/outbox + commands + checklist item | bridge kind; ledger-wins truth model (inbound changes arrive as *proposals* routed through Ada) |
+| `ui-mock` (binds Google Stitch) | commands (Uma) | T1 command contribution; mockups land in `.fab7/sdlc/x/ui-mock/` as evidence for the human UX decision |
 
 What core keeps that looks graph-ish but isn't: the **project registry in
 global memory** (`~/.fab7/sdlc/registry.yaml`) — zero-dep memory infrastructure
 that `code-graph` consumes to build its workspace — and the optional evidence
 slots (`risk.fan_in`, `graph_anchor`), which stay dormant without the extension.
+
+Likewise what core keeps that looks skills-ish but isn't (**the bootstrap
+rule** — the trust machinery that vets extensions cannot itself live in one):
+the trust gate (`G_SKILLS_TRUST`), the skills manifest
+(`.fab7/sdlc/skills/manifest.yaml`, `--type skills-manifest`), and decoration
+attachment to assignment packets. `skills-discover` binds a **discovery
+provider**; core keeps the governance — the §7 tier-0 path.
 
 ## 10. Open questions
 
@@ -372,13 +392,13 @@ Still open:
 1. **New personas from extensions**: defer to v2 (lean).
 2. **Context budget**: how many enabled extensions before routing/eval quality
    degrades; needs an eval case, not an opinion.
-3. **Cross-extension dependencies** (`github-sync` reading `code-graph`
+3. **Cross-extension dependencies** (`plan-sync` reading `code-graph`
    output?): disallowed in v1 (lean) — revisit with real demand.
 4. **Extension eval/test integration in core CI**: matrix over `ext/*/tests`
    (lean) vs separate pipelines.
 5. **Migration visibility**: extraction removes `/fab7-sdlc:explore` etc. from
    default installs unless bundled+default-enabled — bundling code-graph and
-   find-skills (lean) makes the extraction invisible to users while still
+   skills-discover (lean) makes the extraction invisible to users while still
    proving the mechanism.
 
 ## 11. Build order
@@ -388,5 +408,5 @@ Still open:
    gen.py overlay + extensions index, scan report.
 2. Extract **`code-graph`** as the bundled reference extension (no behavior
    change for users; core shrinks).
-3. Extract **`find-skills`**.
-4. New: **`github-sync`** (events/outbox), then **`stitch-mockup`**.
+3. Extract **`skills-discover`** (the find-skills binding).
+4. New: **`plan-sync`** (events/outbox), then **`ui-mock`**.
