@@ -47,8 +47,9 @@ class TestPointsRegistryShape(unittest.TestCase):
 
     def test_only_core_kinds_no_member_names(self):
         # Sealed core: addresses are core component kinds, never a member ext.
+        # STORY-020 added template/phase/command (closes FOLLOWUP-EXT-8).
         allowed = {"persona", "gate", "checklist", "slot", "evidence",
-                   "artifact", "config"}
+                   "artifact", "config", "template", "phase", "command"}
         for r in ext.points_registry()["sockets"]:
             kind = r["address"].split(":", 1)[0]
             self.assertIn(kind, allowed, f"unexpected kind in {r['address']}")

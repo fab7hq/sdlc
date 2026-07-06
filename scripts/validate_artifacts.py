@@ -81,7 +81,7 @@ RETRO_LESSON_FIELDS = ["mistake", "lesson", "followup"]
 # here so every downstream mechanism (scanner, overlay, dispatcher) only ever
 # sees valid manifests. Unknown contribution keys are an ERROR, never ignored.
 EXT_TOP = ["name", "version", "description", "requires_core", "trust_tier", "contributes"]
-EXT_CONTRIB_KEYS = {"commands", "agents", "skill", "hooks", "strengthens", "artifacts", "checklists"}
+EXT_CONTRIB_KEYS = {"commands", "agents", "skill", "hooks", "strengthens", "artifacts", "checklists", "templates"}
 EXT_CMD_FIELDS = ["persona", "command", "task"]
 EXT_ARTIFACT_FIELDS = ["path", "type", "validator"]
 EXT_TIERS = {0, 1, 2}
@@ -636,15 +636,17 @@ def check_extension(obj, path=None):
     runs_code = (not _is_empty(get_dotted(obj, "setup.run")[1])
                  or not _is_empty(get_dotted(obj, "setup.teardown")[1])
                  or not _is_empty(contributes.get("hooks")))
-    # Per §7 + AC3: only these three require tier >= 1. `checklists` is a tier-0
-    # knowledge contribution (§7 row 0); `agents` is deferred (§5.3) and not in
-    # AC3, so it is deliberately excluded from the tier-1 requirement.
+    # Per §7 + AC3: these require tier >= 1. `checklists` is a tier-0 knowledge
+    # contribution (§7 row 0); `agents` is deferred (§5.3) and not in AC3, so it is
+    # deliberately excluded from the tier-1 requirement. `templates` register at T1
+    # (§5.8, STORY-020 AC4) — the per-mode `register` tier is also enforced by
+    # extensions.check_manifest; this is the field-level floor.
     has_t1 = any(not _is_empty(contributes.get(k))
-                 for k in ("commands", "strengthens", "artifacts"))
+                 for k in ("commands", "strengthens", "artifacts", "templates"))
     if runs_code and tier_int != 2:
         problems.append("trust_tier must be 2 when setup.run/teardown or hooks are present (§7)")
     elif has_t1 and (tier_int is None or tier_int < 1):
-        problems.append("trust_tier must be >= 1 when commands/strengthens/artifacts are present (§7)")
+        problems.append("trust_tier must be >= 1 when commands/strengthens/artifacts/templates are present (§7)")
 
     # Third-party (tier >= 1) manifests must pin their source (§8).
     if tier_int is not None and tier_int >= 1:

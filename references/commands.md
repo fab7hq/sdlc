@@ -71,6 +71,9 @@ dependency name  ->  {type}/{name}
   tasks/<name>.md        e.g. develop-story.md -> tasks/develop-story.md
   checklists/<name>.md   e.g. story-dod-checklist.md -> checklists/story-dod-checklist.md
   templates             -> the named block in references/templates.md
+  <ext>:<name>           an extension template -> the registered file, via
+                           `python3 scripts/extensions.py decorations --target template:<ext>:<name>`
+                           ({ext}-expanded); core template names always resolve here first and only
   references/<name>.md   e.g. skills-decoration.md -> references/skills-decoration.md
 ```
 

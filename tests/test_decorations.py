@@ -297,7 +297,7 @@ class TestHooks(unittest.TestCase):
 class TestPointsUnchanged(unittest.TestCase):
     def test_points_registry_intact(self):
         reg = ext.points_registry()
-        self.assertEqual(reg["schema_version"], 1)
+        self.assertEqual(reg["schema_version"], ext.POINTS_SCHEMA_VERSION)
         self.assertTrue(reg["sockets"])
         # normalization did not add or remove any socket rows
         self.assertEqual(len(reg["sockets"]), len(ext.points_rows()))

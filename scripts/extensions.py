@@ -470,6 +470,14 @@ def normalize_manifest(ext):
         if isinstance(cl, dict) and cl.get("name"):
             deco(f"checklist:{cl['name']}", "append-items",
                  {"name": cl["name"], "items": cl.get("items") or []})
+    # contributes.templates -> template:<ext>:<name> / register (own-namespace only,
+    # §5.8). `name` is the namespaced id (<ext>:<leaf>, like an artifact type); `file`
+    # ships in the extension's skill dir and is stored {ext}-prefixed so query-time
+    # expansion yields its absolute path (the lazy-load convention, references/commands.md).
+    for t in contributes.get("templates") or []:
+        if isinstance(t, dict) and t.get("name"):
+            file = f"{{ext}}/{t['file']}" if t.get("file") else None
+            deco(f"template:{t['name']}", "register", {"name": t["name"], "file": file})
     # contributes.skill -> persona:* / add-knowledge (global agent-facing knowledge, §5.4)
     skill = contributes.get("skill")
     if isinstance(skill, str) and skill:
@@ -805,7 +813,10 @@ class Resolver:
 # core change (NFR-7), versioned by core VERSION; `points` carries a schema
 # version so a consumer can pin it.
 # --------------------------------------------------------------------------- #
-POINTS_SCHEMA_VERSION = 1
+# v2 (STORY-020, closes FOLLOWUP-EXT-8): the catalog now enumerates the
+# template:*/phase:*/command:* sockets it previously left off. Adding a socket is a
+# schema-version bump so a consumer that pinned v1 knows the address space grew.
+POINTS_SCHEMA_VERSION = 2
 
 # The one declared core slot list (STORY-011 AC2): capability slots + dormant
 # evidence slots, in one place. Adding a slot is a core change; filling one is
@@ -822,18 +833,33 @@ CORE_SLOTS = {
 
 # Kind-level sockets for the enumerable core component kinds (§7 catalog): the
 # decoration mode(s) each kind accepts + its algebra facets. persona carries two
-# modes at two tiers (add-command T1, add-knowledge T0 -> "1 / 0").
+# modes at two tiers (add-command T1, add-knowledge T0 -> "1 / 0"). These kinds
+# have an enumerable finite address list (one row per persona/gate/checklist).
 _KIND_SOCKETS = {
     "persona":   {"modes": ["add-command", "add-knowledge"], "exclusivity": "additive", "polarity": "",            "min_tier": "1 / 0", "arity": "many"},
     "gate":      {"modes": ["strengthen"],                   "exclusivity": "additive", "polarity": "fail-closed", "min_tier": "1",     "arity": "many"},
     "checklist": {"modes": ["append-items"],                 "exclusivity": "additive", "polarity": "",            "min_tier": "0",     "arity": "many"},
 }
 
-# Sockets with exactly one address (§7): the artifact-type registration socket
-# and the risk-rubric rule socket. Instances are namespaced <ext>:<...>.
+# Sockets addressed by a single wildcard row (§7): the register/rubric sockets, the
+# phase knowledge socket, and the exclusive command flat-alias. Instances are
+# namespaced <ext>:<...> (or, for phase, one of the closed lifecycle phase ids).
+#   artifact:*  register an ext's own artifact type + validator (§5.7).
+#   template:*  register an ext's own namespaced template (§5.8, STORY-020) — no
+#               fragment injection into core templates; core names are unshadowable.
+#   phase:*     phase-scoped knowledge (add-knowledge, T0). Phases are a closed
+#               set — no extension adds one — so the socket is one wildcard row.
+#   command:*   the flat alias is the one exclusive resource (§7). This row
+#               DESCRIBES the materialized-grant mechanism (resolve_aliases); it
+#               does not re-implement it — no normalized decoration carries a
+#               `command:` target (commands normalize to persona:<key>/add-command).
+#   config:risk-rubric  raise-only risk rules (§5.8, STORY-021 consumes it).
 _SINGLETON_SOCKETS = {
-    "artifact:*":         {"modes": ["register-type"],   "exclusivity": "additive", "polarity": "", "min_tier": "1", "arity": "many"},
-    "config:risk-rubric": {"modes": ["contribute-rule"], "exclusivity": "additive", "polarity": "", "min_tier": "1", "arity": "many"},
+    "artifact:*":         {"modes": ["register-type"],   "exclusivity": "additive",  "polarity": "", "min_tier": "1", "arity": "many"},
+    "template:*":         {"modes": ["register"],        "exclusivity": "additive",  "polarity": "", "min_tier": "1", "arity": "many"},
+    "phase:*":            {"modes": ["add-knowledge"],   "exclusivity": "additive",  "polarity": "", "min_tier": "0", "arity": "many"},
+    "command:*":          {"modes": ["add-command"],     "exclusivity": "exclusive", "polarity": "", "min_tier": "1", "arity": "one"},
+    "config:risk-rubric": {"modes": ["contribute-rule"], "exclusivity": "additive",  "polarity": "", "min_tier": "1", "arity": "many"},
 }
 
 
@@ -882,6 +908,31 @@ def _checklist_ids():
     if not os.path.isdir(d):
         return []
     return [re.sub(r"-checklist$", "", f[:-3]) for f in sorted(os.listdir(d)) if f.endswith(".md")]
+
+
+def _slug(text):
+    """Slugify a heading to the id form a template name would take (lower, spaces
+    and punctuation -> single hyphens, trimmed)."""
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", text.strip().lower())).strip("-")
+
+
+def core_template_blocks():
+    """The named core template blocks — the level-2 (`## `) headings in
+    references/templates.md, slugified (architecture §7: "named blocks in
+    references/templates.md"). An extension template whose leaf name shadows one of
+    these is rejected (§5.8: core templates back core validators, unshadowable like
+    core command names, §4.3). Degrades to an empty set on a missing/non-UTF-8
+    file, never crashes the check."""
+    blocks = set()
+    try:
+        with open(os.path.join(SKILL_ROOT, "references", "templates.md"), encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"##\s+(.+?)\s*$", line)
+                if m:
+                    blocks.add(_slug(m.group(1)))
+    except (OSError, UnicodeError):
+        pass
+    return blocks
 
 
 def points_rows():
@@ -942,14 +993,14 @@ def points_registry():
 MODE_MIN_TIER = {
     "add-knowledge": 0, "append-items": 0,
     "add-command": 1, "strengthen": 1, "provide": 1, "fill": 1,
-    "register-type": 1, "contribute-rule": 1,
+    "register-type": 1, "register": 1, "contribute-rule": 1,
 }
 
 # Core component kinds that carry decoration sockets (§7 catalog). A decoration
 # target whose kind is none of these is either an unknown kind or an `<ext>:`
 # cross-decoration — rejected, because no extension decorates another (§7
 # `extension:*`: "a decoration target with an `<ext>:` prefix is rejected").
-_DECORABLE_KINDS = {"persona", "gate", "checklist", "slot", "evidence", "artifact", "config"}
+_DECORABLE_KINDS = {"persona", "gate", "checklist", "slot", "evidence", "artifact", "config", "template"}
 
 # Lifecycle events a hook may subscribe to (architecture §8, closed set) and the
 # closed hook-verb set. `validate`/`enqueue` are executable today; `annotate`/
@@ -972,6 +1023,8 @@ def _accepted_modes(target, rows_by_addr):
         return True, _KIND_SOCKETS["persona"]["modes"]
     if target.startswith("artifact:"):
         return True, _SINGLETON_SOCKETS["artifact:*"]["modes"]
+    if target.startswith("template:"):  # template:<ext>:<name> -> the template:* socket
+        return True, _SINGLETON_SOCKETS["template:*"]["modes"]
     if target in rows_by_addr:
         return True, rows_by_addr[target]
     return False, []
@@ -1074,6 +1127,50 @@ def check_append_items(target, payload):
     return problems
 
 
+def check_templates(target, payload, ext_name, skill_dir, core_blocks):
+    """Statically validate a `register` (template) decoration (STORY-020 AC1/AC3).
+    Returns a list of problem strings (empty = legal). An extension registers only
+    its OWN namespaced templates (§5.8):
+      * the name must be `<ext>:<leaf>` — a bare unprefixed or foreign-prefixed name
+        is rejected (an extension cannot register a top-level or another ext's name);
+      * the leaf must not shadow a core template block (core templates back core
+        validators and always resolve from references/templates.md first and only);
+      * `file` must ship under the extension's declared skill dir with no traversal
+        (templates ship in the skill dir; nothing is written to the ext folder at
+        runtime, §4.5 rule 2)."""
+    name = payload.get("name")
+    file = payload.get("file")
+    label = f"template decoration {target} (mode 'register')"
+    problems = []
+    prefix = f"{ext_name}:"
+    if not (isinstance(name, str) and name.startswith(prefix) and len(name) > len(prefix)):
+        problems.append(f"{label}: name {name!r} must be namespaced '{ext_name}:<leaf>' — a bare "
+                        f"unprefixed or foreign name is rejected (an extension registers only its "
+                        f"own templates; core names are unshadowable, §4.3/§5.8)")
+    else:
+        leaf = name[len(prefix):]
+        if _slug(leaf) in core_blocks:
+            problems.append(f"{label}: leaf {leaf!r} shadows the core template block "
+                            f"'{_slug(leaf)}' — core templates are unshadowable and resolve from "
+                            f"references/templates.md first and only (§5.8)")
+    # `file` is stored {ext}-prefixed by normalize; it must live under the declared
+    # skill dir. No skill dir => nowhere legal for a template to ship.
+    if not skill_dir:
+        problems.append(f"{label}: a registered template needs a skill dir to ship in — declare "
+                        f"`contributes.skill` (§5.8)")
+    elif not (isinstance(file, str) and file):
+        problems.append(f"{label}: requires a `file` under the skill dir '{skill_dir}/' (§5.8)")
+    else:
+        expected = f"{{ext}}/{skill_dir}/"
+        # A file must be a leaf UNDER the skill dir — the bare dir itself (len ==
+        # len(expected)) is a directory, not a template file (REV-022 nit).
+        if ".." in file.split("/") or not file.startswith(expected) or len(file) == len(expected):
+            problems.append(f"{label}: `file` must be a file under the skill dir '{skill_dir}/' with "
+                            f"no '..' traversal — templates ship in the skill dir, never a runtime "
+                            f"path (§4.5 rule 2 / §5.8)")
+    return problems
+
+
 def check_manifest(obj):
     """Registry-check a whole extension manifest's normalized decorations + hook
     records (FR-3). Returns a list of problem strings (empty = every decoration is
@@ -1085,14 +1182,19 @@ def check_manifest(obj):
     tier = va._as_int(obj.get("trust_tier"))
     norm = normalize_manifest({"name": name, "manifest": obj, "path": ""})
     rows_by_addr = {r["address"]: r["modes"] for r in points_rows()}
+    skill_dir = str((obj.get("contributes") or {}).get("skill") or "").rstrip("/")
+    core_blocks = core_template_blocks()
     problems = []
     for d in norm["decorations"]:
         probs = check_decoration(d["target"], d["mode"], tier, rows_by_addr)
         problems.extend(probs)
-        # Only inspect the payload shape once the target×mode is itself legal, so
-        # a bad checklist id reports one clear "unknown socket" line, not two.
+        # Only inspect the payload shape once the target×mode is itself legal, so a
+        # bad id reports one clear "unknown socket" line, not two. append-items and
+        # register carry payload contracts beyond target×mode (§5.8).
         if not probs and d["mode"] == "append-items":
             problems.extend(check_append_items(d["target"], d["payload"]))
+        if not probs and d["mode"] == "register":
+            problems.extend(check_templates(d["target"], d["payload"], name, skill_dir, core_blocks))
     for h in norm["hooks"]:
         problems.extend(check_hook_record(name, h))
     return problems

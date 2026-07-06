@@ -151,6 +151,8 @@ contributes:                     # §5 — every contribution point is declarati
     - {path: ".fab7/sdlc/x/code-graph/seams.yaml", type: "code-graph:seams",
        validator: "{ext}/scripts/validate_seams.py"}
   checklists: []                 # may ADD items to existing checklists, never remove (§5.8)
+  templates: []                  # register OWN namespaced templates <ext>:<name> (§5.8);
+                                 # {name: <ext>:<leaf>, file: skill/<name>.md} — never a core-block name
 ```
 
 Validated by `validate_artifacts.py --type extension` (field contract + tier
@@ -191,6 +193,7 @@ Normalization map (today's key → decoration record):
 | `strengthens: {input}` | `target: evidence:<name>` · `mode: provide` |
 | `contributes.artifacts` | `target: artifact:<ext>:<type>` · `mode: register-type` |
 | `contributes.checklists` | `target: checklist:<name>` · `mode: append-items` |
+| `contributes.templates` | `target: template:<ext>:<name>` · `mode: register` |
 | `contributes.skill` | `target: persona:*` · `mode: add-knowledge` |
 | `contributes.hooks` | hook records, verbatim |
 
@@ -547,12 +550,23 @@ cannot re-validate `status.yaml`.
   error, not a silent no-op. A **degraded** extension's checklist items are still
   appended: a checklist item is knowledge, not execution, so `append-items` never
   goes dormant (unlike `strengthen`/`fill`/`provide`, §7).
-- **Templates** — extensions `register` their **own namespaced templates**
-  (`<ext>:<name>`, shipped in the extension's skill dir). **No fragment
-  injection into core templates**: core templates back core validators, and a
-  foreign fragment is a schema change in disguise. If an extension needs a
-  field on a core artifact, that is an evidence slot (a dormant field core
-  declares), not a template edit.
+- **Templates** — `contributes.templates` is a list of `{name, file}` where
+  `name` is the namespaced id `<ext>:<leaf>` and `file` ships **under the
+  extension's skill dir**. Each normalizes to a `template:<ext>:<name> /
+  register` decoration (additive, T1). A reference of the form `<ext>:<name>`
+  resolves to the registered file through the same lazy-load convention as core
+  templates (`references/commands.md`): `python3 scripts/extensions.py
+  decorations --target template:<ext>:<name>` returns the record with `file`
+  `{ext}`-expanded to its absolute path. Extensions register their **own
+  namespaced templates only** — **no fragment injection into core templates**:
+  core templates back core validators and always resolve from
+  `references/templates.md` first and only. Manifest validation
+  (`extensions.py check_manifest`, run by `--type extension`) rejects, with a
+  named reason, a template whose name is bare/unprefixed, whose leaf shadows a
+  core template block, or whose `file` escapes the skill dir (templates ship in
+  the skill dir; nothing is written to the ext folder at runtime, §4.5 rule 2).
+  If an extension needs a field on a core artifact, that is an evidence slot (a
+  dormant field core declares), not a template edit.
 - **Config** — `config:risk-rubric` accepts `mode: contribute-rule` (additive,
   monotone: a contributed rule may only *raise* risk or *add* required gates,
   never lower or remove; T1). `config:policy` (quality bars, gate

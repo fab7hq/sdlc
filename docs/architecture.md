@@ -2,10 +2,10 @@
 
 Status: describes core as shipped (mechanism v1) plus the **component model
 v2**, now largely implemented — §6 decoration algebra, §7 points registry, and
-§8 events + dispatch are shipped (see each section's own note). Still deferred:
-the `annotate`/`propose` hook verbs (execution lands with the first bridge
-extension) and the `command:*`/`template:*`/`phase:*` points sockets (§7,
-FOLLOWUP-EXT-8). · Owner: brian
+§8 events + dispatch are shipped (see each section's own note), and the points
+registry (schema v2) now enumerates the `template:*`/`phase:*`/`command:*`
+sockets (§7, closes FOLLOWUP-EXT-8). Still deferred: the `annotate`/`propose`
+hook verbs (execution lands with the first bridge extension). · Owner: brian
 Companion doc: [`docs/extensions.md`](extensions.md) — the extension system
 (manifest, scan roots, naming, trust, developer contract). This doc describes
 **core**: what it is made of, how each component is structured, its lifecycle,
@@ -284,10 +284,14 @@ checklist:story-dod       append-items                additive     —          
 
 The registry enumerates the component kinds an extension decorates through its
 manifest `contributes` — personas, gates, checklists, evidence and capability
-slots, artifact-type registration, and rubric rules. Sockets reached by another
-mechanism (the command flat-alias, §7 `command:*`; namespaced template
-registration, §7 `template:*`; phase-scoped knowledge, §7 `phase:*`) are not yet
-rows; adding them is a schema-version bump, tracked as a follow-up.
+slots, artifact-type registration, rubric rules, and (schema v2) namespaced
+template registration (§7 `template:*`), phase-scoped knowledge (§7 `phase:*`),
+and the command flat-alias (§7 `command:*`). `template:*` is filled by
+`contributes.templates`; `phase:*` and `command:*` are enumerated for
+completeness — the flat-alias grant is materialized by the resolver (§7) and the
+registry describes it without re-implementing it. Adding a socket is a
+schema-version bump so a consumer that pinned an earlier registry knows the
+address space grew.
 
 The registry is the public extension API: an author discovers what they can
 touch by querying core, not by reading core's prose — and manifest validation
@@ -382,10 +386,16 @@ is generated, this is the rationale.
 ### `template:*` — artifact shapes
 - **Definition:** named blocks in `references/templates.md` (core) or an
   extension's skill dir (`<ext>:<name>`).
-- **Sockets:** extensions register their **own namespaced templates** only;
-  no fragment injection into core templates — core templates back core
-  validators, and a foreign fragment is a schema change in disguise. A needed
-  field on a core artifact is an evidence slot, not a template edit.
+- **Lifecycle:** `registered → resolved` (lazy-loaded when an artifact of that
+  type is produced, via `extensions.py decorations --target template:<ext>:<name>`,
+  `{ext}`-expanded) `→ rendered`.
+- **Sockets:** `register` (additive, T1, namespaced). Extensions register their
+  **own namespaced templates** only; no fragment injection into core templates —
+  core templates back core validators, and a foreign fragment is a schema change
+  in disguise. A template name is `<ext>:<leaf>`; a bare/unprefixed name or a leaf
+  that shadows a core block is rejected at validation, and core template names
+  always resolve from `references/templates.md` first and only. A needed field on
+  a core artifact is an evidence slot, not a template edit.
 
 ### `artifact:*` — durable outputs
 - **Definition:** core types in `validate_artifacts.py`; extension types
