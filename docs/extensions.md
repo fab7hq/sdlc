@@ -831,14 +831,36 @@ user state. `conform` reports; it never mutates the extension or real state.
 | **L3 behavior** (executes, trust-gated) | skill/SKILL.md has a Degraded path section; the sandboxed enable→disable round-trip leaves no trace (ext folder byte-unchanged, teardown reverses setup); own tests green |
 | **L4 evals** (executes) | extension eval cases present and passing (`<ext>/evals/`, run with core's eval harness). **Mandatory for the bundled root** (brian 2026-07-07); informational (expected) for third-party |
 
-### Scaffold
+### Scaffold ✅ (STORY-025)
 
-`/fab7-sdlc:extend scaffold <name>` emits the layout above pre-wired to run
-the conformance suite, in one of two shapes — the poles proven by the shipped
-reference extensions (§9):
+`extensions.py scaffold <name> --shape provider|citizen [--dir <parent>]`
+(exposed through `/fab7-sdlc:extend scaffold`) emits the layout above pre-wired
+to run the conformance suite, in one of two shapes — the poles proven by the
+shipped reference extensions (§9):
 
-- **Provider template** (the `skills-discover` pole): fill a slot, add a
-  command or two, document the degraded path. T1, no setup, a morning's work.
-- **Citizen template** (the `code-graph` pole): setup questions, gate
-  strengthening, evidence provision, own artifact type + validator, a
-  `validate` hook. T2 — one worked example of every socket class.
+- **Provider template** (the minimal T1 pole): fills the `discovery-provider`
+  capability slot, adds a command or two on Scout, documents the degraded path.
+  No setup, no hook code — a morning's work.
+- **Citizen template** (the full T2 pole): setup question + reversible teardown,
+  gate strengthening, evidence provision, its own artifact type + validator, a
+  checklist item, a namespaced template, a raise-only risk rule, and `enqueue` +
+  `validate` hook subscriptions with the `.fab7/sdlc/x/<name>/outbox/` bridge
+  pattern — **one worked example of every socket class** (slot fill excepted,
+  that being the provider pole's signature).
+
+The scaffold uses **only public contribution points** — nothing a third party
+could not write (§1 microkernel). It never lands in `ext/` implicitly: the
+default target is the current directory, and writing into the skill's `ext/`
+needs `--dir <skill>/ext` **explicitly** (bundling is a deliberate act). Ids are
+gated up front by the same rules as `--type extension` (kebab-case, reserved
+names — core/fab7/fab7-sdlc/persona ids — rejected); a bundled-root scaffold
+additionally requires the `{noun}-{verb}` §4.1 form (a warning for third-party).
+
+**Self-acceptance:** a freshly scaffolded extension (either shape) passes
+`conform` immediately (`--force` for the untrusted path root) — the FR-15
+acceptance test, asserted in `tests/test_scaffold.py`. The same suite keeps two
+**backbone fixtures** — a plan-sync-shaped citizen (the enqueue-outbox bridge)
+and a ui-mock-shaped provider (`ux_designer` commands + a namespaced template +
+artifacts under `x/<name>/`) — that pass conformance L0–L3 out of the box, the
+executable spec STORY-006 / STORY-007 start from. A shape gap found later is a
+failing fixture test here, not a scaffold rewrite there.

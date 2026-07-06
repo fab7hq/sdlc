@@ -15,6 +15,7 @@ through `scripts/extensions.py`, the single read/scan/resolve layer.
 ## Inputs
 
 - The action: `list` | `enable <name>` | `disable <name>` | `status [<name>]`
+  | `scaffold <name> --shape provider|citizen`
 - For `enable`: the human recording the trust decision (`--by`) and any setup
   answers (`--set key=value`)
 - The three scan roots (bundled `<skill>/ext/`, user `~/.fab7/sdlc/ext/`, project
@@ -47,6 +48,15 @@ through `scripts/extensions.py`, the single read/scan/resolve layer.
 4. After enable/disable, a re-gen picks up the new contribution surface
    (STORY-004 overlay); note that the caller should run `gen.py` to refresh
    adapters if the extension contributes commands.
+5. **scaffold**: `python3 scripts/extensions.py scaffold <name> --shape
+   provider|citizen [--dir <parent>]` — emit a pre-wired, conforming extension
+   tree (docs/extensions.md §12). `provider` is the minimal T1 pole (fills a
+   slot + a command or two); `citizen` is the full T2 pole (one worked example
+   of every socket class). The default target is the current directory; pass
+   `--dir <skill>/ext` **explicitly** to create a bundled extension (never
+   implicit). Reserved ids are rejected up front. Then hand off to `conform`:
+   `python3 scripts/extensions.py conform --path <name> --force` (or, once
+   bundled, `conform <name>`) must pass before the new extension is trusted.
 
 ## HALT / Blocking conditions
 

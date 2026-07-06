@@ -2152,6 +2152,703 @@ def conform(name=None, path=None, project_root=None, roots=None, force=False):
 
 
 # --------------------------------------------------------------------------- #
+# Scaffold templates. Column-0 strings carrying only `__NAME__` / `__UNDER__` /
+# `__SOURCE__` placeholders, so every `{ext}` / `{a}` / `{paths}` and YAML inline
+# mapping stays literal in the emitted files. _SHARED_FILES land in both shapes.
+# --------------------------------------------------------------------------- #
+_README = """\
+# __NAME__ (fab7-sdlc extension)
+
+Scaffolded by `extensions.py scaffold` (docs/extensions.md §12). This is a
+working, CONFORMING starting point — edit it into your real extension.
+
+## The contract (three sentences, §12)
+
+1. Reference your own files through `{ext}` (§4.5).
+2. Write state only under `.fab7/sdlc/x/__NAME__/` (never inside this folder).
+3. Decorations may add rigor and capability, never remove either (§5.0).
+
+## Prove it still conforms
+
+    python3 <core>/scripts/extensions.py conform --path . --force
+
+`--force` runs the behavior levels (L3/L4) on this untrusted path root; drop it
+to run the static levels only. A bundled extension (under the skill's `ext/`) is
+trusted and runs every level without `--force`.
+"""
+
+_GITIGNORE = "__pycache__/\n*.pyc\n"
+
+_EVALS_JSON = """\
+{
+  "evals": [
+    {
+      "id": 1,
+      "name": "__NAME__-smoke",
+      "prompt": "Scaffold smoke: the extension's marker artifact is present.",
+      "checks": [
+        {"type": "artifact_exists", "path": "marker.txt"}
+      ]
+    }
+  ]
+}
+"""
+
+_EVAL_MARKER = "ok\n"
+
+_TEST_PY = '''\
+"""Own tests for the __NAME__ extension + a conformance invocation (§12).
+
+An extension carries its own tests and they gate its CI (docs/extensions.md
+§10 q4). The conformance test runs core's static levels over THIS tree when core
+is reachable (a checkout / the bundled skill) and skips otherwise, so this file
+is always importable — core is never imported at module load.
+"""
+import os
+import subprocess
+import sys
+import unittest
+
+EXT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MANIFEST = os.path.join(EXT_ROOT, "extension.yaml")
+
+
+def _core_extensions_py():
+    """Nearest `scripts/extensions.py` (core) walking up from this file, or None."""
+    d = os.path.dirname(os.path.abspath(__file__))
+    while True:
+        cand = os.path.join(d, "scripts", "extensions.py")
+        if os.path.isfile(cand):
+            return cand
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+class TestManifestPresent(unittest.TestCase):
+    def test_manifest_declares_this_extension(self):
+        with open(MANIFEST, encoding="utf-8") as fh:
+            self.assertIn("name: __NAME__", fh.read())
+
+
+class TestConformance(unittest.TestCase):
+    def test_static_levels_pass(self):
+        core = _core_extensions_py()
+        if not core:
+            self.skipTest("core scripts/extensions.py not reachable from this tree")
+        with open(MANIFEST, encoding="utf-8") as fh:
+            if "@bundled" in fh.read():
+                self.skipTest("bundled tree: conform by name in CI, not via --path")
+        # Static levels only (no --force): L0-L2 never execute extension code, so
+        # this is safe to run from inside the extension's own suite (no recursion).
+        p = subprocess.run([sys.executable, core, "conform", "--path", EXT_ROOT],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+_SHARED_FILES = {
+    "README.md": _README,
+    ".gitignore": _GITIGNORE,
+    "evals/evals.json": _EVALS_JSON,
+    "evals/golden/1/marker.txt": _EVAL_MARKER,
+    "tests/test___UNDER__.py": _TEST_PY,
+}
+
+# --- provider pole (the minimal T1 shape) ---------------------------------- #
+_PROVIDER_MANIFEST = """\
+name: __NAME__
+version: 0.1.0
+description: "__NAME__: <one line — the capability this provider binds>"
+requires_core: ">=0.1"
+trust_tier: 1                       # T1: commands + T0 knowledge, no setup/hook code (§7)
+source: "__SOURCE__"
+
+requires_tools:
+  - {bin: your-provider-cli, install_url: "https://example.com/your-provider-cli", optional: true}
+
+provides: [discovery-provider]      # the shipped capability slot (§5.6): core prose asks for
+                                    # "the enabled discovery provider" by slot, never by name.
+                                    # Fill whichever slot core exposes for your capability.
+
+contributes:
+  commands:
+    - {persona: capability_scout, command: __NAME__,        task: tasks/__NAME__.md,        alias: flat}
+    - {persona: capability_scout, command: __NAME__-status, task: tasks/__NAME__-status.md, alias: flat}
+  skill: skill/                     # agent-facing knowledge (§5.4)
+"""
+
+_PROVIDER_SKILL = """\
+---
+name: __NAME__
+description: "Provider extension scaffolded for fab7-sdlc (§12)"
+---
+
+# __NAME__ (fab7-sdlc extension)
+
+A T1 **provider**: it fills a capability slot and adds a command or two for
+Scout — no setup, no hook code (§12, the minimal T1 pole).
+
+## Commands (Scout)
+
+- `__NAME__` — <what it does>. Task: `{ext}/tasks/__NAME__.md`.
+- `__NAME__-status` — report provider readiness. Task: `{ext}/tasks/__NAME__-status.md`.
+
+## What it provides
+
+Fills the `discovery-provider` capability slot (§5.6): core asks for it by slot,
+never by name, so swapping providers is a config change, not a prose edit.
+
+## Degraded path
+
+When the provider tool is missing (`requires_tools`, optional), the extension is
+DEGRADED: the slot it fills reads empty and its slot-backed decorations go
+dormant, so consumers take their documented fallback. The commands stay invocable
+and report the gap themselves — the run continues at the core floor, never
+silently (§7).
+"""
+
+_PROVIDER_TASK = """\
+# Task: __NAME__
+
+**Persona:** Scout (Capability Scout)
+**Command:** `__NAME__`
+**Output:** the provider's result + Worker Result Contract
+
+## Purpose
+
+<One line: the capability this command surfaces.>
+
+## Procedure
+
+1. Check readiness: `python3 {ext}/scripts/provider.py check`. If the provider
+   tool is missing, report the degraded path (skill/SKILL.md) and stop.
+2. Run the provider: `python3 {ext}/scripts/provider.py run --query <q>`.
+3. Return the result as evidence — a PROPOSAL for a human decision, never an
+   auto-applied change.
+"""
+
+_PROVIDER_STATUS_TASK = """\
+# Task: __NAME__-status
+
+**Persona:** Scout (Capability Scout)
+**Command:** `__NAME__-status`
+**Output:** provider readiness + Worker Result Contract
+
+## Procedure
+
+1. Run `python3 {ext}/scripts/provider.py check`.
+2. Report `available` or the degraded path (skill/SKILL.md).
+"""
+
+_PROVIDER_ENGINE = '''\
+#!/usr/bin/env python3
+"""__NAME__ provider engine — self-contained, imports no core module (§4.5).
+
+Runtime is `python3 {ext}/scripts/provider.py ...`; only this scripts dir is on
+the path, so it stands alone. A provider is read-only: it writes NO state, least
+of all into the extension folder (§4.5 rule 2).
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+
+TOOL = "your-provider-cli"   # the external binary this provider binds
+
+
+def available():
+    """True when the provider's tool is installed (drives the degraded path)."""
+    return shutil.which(TOOL) is not None
+
+
+def run(query):
+    if not available():
+        print(f"__NAME__: {TOOL!r} not found — degraded; no results", file=sys.stderr)
+        return []
+    # Replace with a real call to the provider tool; keep results as proposals.
+    return [{"query": query, "result": "example"}]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check", help="report whether the provider tool is available")
+    r = sub.add_parser("run", help="run a provider query")
+    r.add_argument("--query", default="")
+    args = ap.parse_args(argv)
+    if args.cmd == "check":
+        print("available" if available() else f"degraded: {TOOL!r} not found")
+        return 0
+    for item in run(args.query):
+        print(item)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+_PROVIDER_CONFIG = """\
+# __NAME__ provider defaults (env-overridable, §12). Provider config only —
+# state belongs under .fab7/sdlc/x/__NAME__/.
+tool: your-provider-cli
+timeout_seconds: 30
+"""
+
+_PROVIDER_FILES = {
+    "extension.yaml": _PROVIDER_MANIFEST,
+    "skill/SKILL.md": _PROVIDER_SKILL,
+    "tasks/__NAME__.md": _PROVIDER_TASK,
+    "tasks/__NAME__-status.md": _PROVIDER_STATUS_TASK,
+    "scripts/provider.py": _PROVIDER_ENGINE,
+    "config/__NAME__.yaml": _PROVIDER_CONFIG,
+}
+
+# --- citizen pole (the full T2 shape) -------------------------------------- #
+_CITIZEN_MANIFEST = """\
+name: __NAME__
+version: 0.1.0
+description: "__NAME__: <one line — the capability this citizen adds>"
+requires_core: ">=0.1"
+trust_tier: 2                       # T2: ships setup/teardown + hook code (§7)
+source: "__SOURCE__"
+
+requires_tools:
+  - {bin: your-citizen-cli, install_url: "https://example.com/your-citizen-cli", optional: true}
+
+setup:                              # §5.1 — runs at enable, reversed at disable
+  questions:
+    - {id: mode, prompt: "__NAME__ mode?", options: [basic, full], default: basic}
+  run:      ["python3 {ext}/scripts/setup.py --mode {mode}"]
+  teardown: ["python3 {ext}/scripts/setup.py --remove"]
+
+contributes:
+  commands:
+    - {persona: capability_scout, command: __NAME__,       task: tasks/__NAME__.md, alias: flat}
+    - {persona: capability_scout, command: __NAME__-flush, task: tasks/flush.md,    alias: flat}
+  skill: skill/                     # agent-facing knowledge (§5.4)
+  strengthens:
+    - {gate: G2_SCOPE, evidence: "__NAME__ scope check",
+       check: "python3 {ext}/scripts/engine.py check --a {a} --b {b}"}
+    - {input: lessons.graph_anchor,
+       command: "python3 {ext}/scripts/engine.py anchor {paths}"}
+  artifacts:
+    - {path: ".fab7/sdlc/x/__NAME__/report.yaml", type: "__NAME__:report",
+       validator: "{ext}/scripts/validate_report.py"}
+  checklists:
+    - {name: story-dod, items: ["__NAME__: attach the report artifact as DoD evidence"]}
+  templates:
+    - {name: "__NAME__:report", file: "skill/report-template.md"}
+  risk_rules:
+    - {name: "touches-__NAME__-state", paths: [".fab7/sdlc/x/__NAME__/**"]}
+  hooks:
+    # enqueue — a fast internal outbox append (no run): the bridge pattern. The
+    # subscriber appends to .fab7/sdlc/x/__NAME__/outbox/ and __NAME__-flush drains
+    # it; inbound truth is a proposal routed through Ada, never a silent write.
+    - {on: "artifact:written",     verb: enqueue, filter: {type: "__NAME__:report"}}
+    - {on: "story:status-changed", verb: enqueue}
+    # validate — the one blocking verb: runs only on THIS extension's OWN artifact
+    # type, time-bounded by budget_ms (§8).
+    - {on: "artifact:written", verb: validate, filter: {type: "__NAME__:report"},
+       run: "python3 {ext}/scripts/validate_report.py", budget_ms: 3000}
+"""
+
+_CITIZEN_SKILL = """\
+---
+name: __NAME__
+description: "Citizen extension scaffolded for fab7-sdlc (§12)"
+---
+
+# __NAME__ (fab7-sdlc extension)
+
+A T2 **citizen**: it ships setup/teardown and hook code and works one example of
+every other socket class (§12, the full T2 pole) — commands, gate
+strengthening, evidence, its own artifact type + validator, a checklist item, a
+namespaced template, a raise-only risk rule, and hook subscriptions. (Filling a
+capability slot is the provider pole — see the `provider` scaffold.)
+
+## Commands (Scout)
+
+- `__NAME__` — <what it does>. Task: `{ext}/tasks/__NAME__.md`.
+- `__NAME__-flush` — drain the outbox (the bridge pattern). Task: `{ext}/tasks/flush.md`.
+
+## What it strengthens
+
+- Gate `G2_SCOPE`: `{ext}/scripts/engine.py check` adds a scope check on top of
+  the core floor (additive, fail-closed — a crash blocks, §6).
+- Evidence `lessons.graph_anchor`: `{ext}/scripts/engine.py anchor` supplies the
+  input (additive — coexists with other providers).
+
+## Artifacts
+
+Owns the `__NAME__:report` type under `.fab7/sdlc/x/__NAME__/report.yaml`,
+validated by `{ext}/scripts/validate_report.py` (a `validate` hook runs it on
+write, §8). Registers the namespaced `__NAME__:report` template
+(skill/report-template.md; core template names stay unshadowable, §5.8).
+
+## Outbox / bridge pattern
+
+`enqueue` hooks append to `.fab7/sdlc/x/__NAME__/outbox/` on `artifact:written`
+and `story:status-changed`; `__NAME__-flush` drains it. Inbound truth is a
+PROPOSAL routed through Ada — never a silent ledger write (§11).
+
+## Degraded path
+
+When the citizen's tool is missing (`requires_tools`, optional), it is DEGRADED:
+its gate check is skipped-with-log (the gate keeps its core floor, never a silent
+pass) and its evidence reads empty, so consumers take the documented fallback.
+Commands stay invocable and report the gap (§7).
+"""
+
+_CITIZEN_REPORT_TEMPLATE = """\
+# __NAME__ report
+
+<!-- The `__NAME__:report` template (§5.8). Namespaced; core template names are
+     unshadowable. Copy this skeleton when producing a report artifact. -->
+
+summary: <one line>
+status: <draft | ready>
+"""
+
+_CITIZEN_TASK = """\
+# Task: __NAME__
+
+**Persona:** Scout (Capability Scout)
+**Command:** `__NAME__`
+**Output:** a `__NAME__:report` artifact + Worker Result Contract
+
+## Purpose
+
+<One line: the capability this command adds.>
+
+## Procedure
+
+1. Produce the report under `.fab7/sdlc/x/__NAME__/report.yaml` (the
+   `__NAME__:report` type; the `validate` hook checks it on write).
+2. Attach it as evidence — a PROPOSAL for a human decision, never an auto-applied
+   change.
+"""
+
+_CITIZEN_FLUSH_TASK = """\
+# Task: __NAME__-flush
+
+**Persona:** Scout (Capability Scout)
+**Command:** `__NAME__-flush`
+**Output:** drained outbox entries + Worker Result Contract
+
+## Purpose
+
+Drain `.fab7/sdlc/x/__NAME__/outbox/` — the entries the `enqueue` hooks appended
+on `artifact:written` / `story:status-changed` (the bridge pattern).
+
+## Procedure
+
+1. Run `python3 {ext}/scripts/engine.py flush`.
+2. Route each entry as a PROPOSAL through Ada — never a silent ledger write (§11).
+"""
+
+_CITIZEN_SETUP = '''\
+#!/usr/bin/env python3
+"""__NAME__ setup / teardown (§5.1). Runs at ENABLE, reversed at DISABLE.
+
+Records the chosen mode into the extension's project state dir so the engine
+resolves it later; teardown reverses EXACTLY what setup wrote, leaving no residue.
+State is written under `.fab7/sdlc/x/__NAME__/` relative to the current working
+directory (the enable runner sets cwd to the project root, §5.1) — NEVER inside
+the extension folder (§4.5 rule 2).
+
+    setup.py --mode <basic|full|...>   # setup
+    setup.py --remove                   # teardown
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+STATE_DIR = os.path.join(".fab7/sdlc", "x", "__NAME__")
+MODE_FILE = os.path.join(STATE_DIR, "mode")
+
+
+def do_setup(mode):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(MODE_FILE, "w", encoding="utf-8") as fh:
+        fh.write((mode or "basic").strip() + "\\n")
+    print(f"__NAME__: mode recorded ({mode or 'basic'}) at {MODE_FILE}")
+    return 0
+
+
+def do_teardown():
+    if os.path.isfile(MODE_FILE):
+        os.remove(MODE_FILE)
+    # Remove state dirs only if setup's file was the sole occupant — never destroy
+    # a user's accumulated state (e.g. an undrained outbox).
+    for d in (STATE_DIR, os.path.dirname(STATE_DIR)):
+        if os.path.isdir(d) and not os.listdir(d):
+            os.rmdir(d)
+    print("__NAME__: mode removed (teardown complete)")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--mode")
+    ap.add_argument("--remove", action="store_true")
+    args = ap.parse_args(argv)
+    return do_teardown() if args.remove else do_setup(args.mode)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+_CITIZEN_ENGINE = '''\
+#!/usr/bin/env python3
+"""__NAME__ engine — self-contained, imports no core module (§4.5).
+
+Runtime is `python3 {ext}/scripts/engine.py ...`; it stands alone. All state goes
+under `.fab7/sdlc/x/__NAME__/` relative to the project root (cwd), never inside
+the extension folder (§4.5 rule 2).
+
+    engine.py check --a <A> --b <B>   # a G2_SCOPE strengthening check (exit!=0 blocks)
+    engine.py anchor <paths...>        # emit an evidence line for lessons.graph_anchor
+    engine.py enqueue --entry <E>      # append an outbox entry (the bridge pattern)
+    engine.py flush                    # drain the outbox
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+STATE_DIR = os.path.join(".fab7/sdlc", "x", "__NAME__")
+OUTBOX = os.path.join(STATE_DIR, "outbox")
+
+
+def check(a, b):
+    # Replace with a real cross-check; a non-zero exit is fail-closed at the gate.
+    return 0 if a != b else 1
+
+
+def anchor(paths):
+    print(json.dumps({"anchor": "__NAME__", "paths": list(paths)}))
+    return 0
+
+
+def enqueue(entry):
+    os.makedirs(OUTBOX, exist_ok=True)
+    n = len(os.listdir(OUTBOX))
+    with open(os.path.join(OUTBOX, f"{n:06d}.json"), "w", encoding="utf-8") as fh:
+        json.dump({"entry": entry}, fh)
+    return 0
+
+
+def flush():
+    if not os.path.isdir(OUTBOX):
+        print("__NAME__: outbox empty")
+        return 0
+    for name in sorted(os.listdir(OUTBOX)):
+        print(f"flush {name}")
+        os.remove(os.path.join(OUTBOX, name))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--a", required=True)
+    c.add_argument("--b", required=True)
+    a = sub.add_parser("anchor")
+    a.add_argument("paths", nargs="*")
+    e = sub.add_parser("enqueue")
+    e.add_argument("--entry", default="")
+    sub.add_parser("flush")
+    args = ap.parse_args(argv)
+    if args.cmd == "check":
+        return check(args.a, args.b)
+    if args.cmd == "anchor":
+        return anchor(args.paths)
+    if args.cmd == "enqueue":
+        return enqueue(args.entry)
+    if args.cmd == "flush":
+        return flush()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+_CITIZEN_VALIDATOR = '''\
+#!/usr/bin/env python3
+"""Validator for the `__NAME__:report` artifact type (§5.7). Self-contained —
+imports no core module. Invoked by the `validate` hook on write and usable
+standalone: `python3 {ext}/scripts/validate_report.py <file>`. Prints problems to
+stderr and exits non-zero when the artifact is malformed."""
+from __future__ import annotations
+
+import os
+import sys
+
+
+def validate(path):
+    if not os.path.isfile(path):
+        return [f"no such report: {path}"]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as exc:
+        return [f"cannot read {path}: {exc}"]
+    # A minimal shape check without a YAML dependency: require the two fields a
+    # report must carry. Replace with your real schema.
+    problems = []
+    for field in ("summary:", "status:"):
+        if field not in text:
+            problems.append(f"missing required field {field.rstrip(':')!r}")
+    return problems
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        print("usage: validate_report.py <file>", file=sys.stderr)
+        return 2
+    problems = validate(argv[0])
+    for p in problems:
+        print(f"__NAME__:report — {p}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+_CITIZEN_CONFIG = """\
+# __NAME__ citizen defaults (env-overridable, §12). State belongs under
+# .fab7/sdlc/x/__NAME__/, never here.
+mode: basic
+outbox_batch: 50
+"""
+
+_CITIZEN_FILES = {
+    "extension.yaml": _CITIZEN_MANIFEST,
+    "skill/SKILL.md": _CITIZEN_SKILL,
+    "skill/report-template.md": _CITIZEN_REPORT_TEMPLATE,
+    "tasks/__NAME__.md": _CITIZEN_TASK,
+    "tasks/flush.md": _CITIZEN_FLUSH_TASK,
+    "scripts/setup.py": _CITIZEN_SETUP,
+    "scripts/engine.py": _CITIZEN_ENGINE,
+    "scripts/validate_report.py": _CITIZEN_VALIDATOR,
+    "config/__NAME__.yaml": _CITIZEN_CONFIG,
+}
+
+
+# --------------------------------------------------------------------------- #
+# Scaffold (§12, FR-15) — emit a pre-wired, CONFORMING extension tree in one
+# command, in one of two shapes: the poles proven by the shipped reference
+# extensions (§9). A `provider` (the minimal T1 pole) fills a slot and adds a
+# command or two; a `citizen` (the full T2 pole) works one example
+# of every OTHER socket class. Everything it emits uses only public contribution
+# points — nothing a third party could not have written (§1 microkernel). The
+# output is a folder of source files; it never lands in `ext/` implicitly (§12
+# invariant), and it passes `conform` immediately (FR-15 self-acceptance).
+# --------------------------------------------------------------------------- #
+SCAFFOLD_SHAPES = ("provider", "citizen")
+
+# Placeholder sha for a non-bundled scaffold's `source` (§8 requires a sha pin for
+# a non-bundled manifest; L0 checks it). It is a real, well-formed hex placeholder
+# so a fresh tree conforms out of the box — the author replaces it with the release
+# sha they pin to. A bundled-root scaffold uses `@bundled` instead (version-locked
+# to the skill release, no pin, §8).
+_SCAFFOLD_PLACEHOLDER_SHA = "0000000"
+
+
+def _scaffold_source(name, bundled):
+    return (f"fab7hq/{name}@bundled" if bundled
+            else f"your-org/{name}@{_SCAFFOLD_PLACEHOLDER_SHA}")
+
+
+def _scaffold_naming(name, bundled):
+    """(problems, warnings) for a proposed extension id. Reuses the core manifest
+    validator's rules (EXT_NAME_RE + reserved set) so the scaffold rejects up front
+    EXACTLY what `--type extension` would — plus the §4.1 noun-verb convention:
+    REQUIRED for a bundled-root scaffold, a warning for a third-party root."""
+    problems, warnings = [], []
+    if not va.EXT_NAME_RE.match(name):
+        problems.append(f"name {name!r} must match [a-z][a-z0-9-]* (§4.1)")
+    if name in va._ext_reserved_names():
+        problems.append(f"name {name!r} is reserved (core/fab7/fab7-sdlc or a persona id) (§4.1)")
+    if "-" not in name:
+        msg = f"name {name!r} is not noun-verb (§4.1 convention, e.g. plan-sync, ui-mock)"
+        (problems if bundled else warnings).append(
+            msg + (" — required for a bundled extension" if bundled
+                   else " — convention only for a third-party extension"))
+    return problems, warnings
+
+
+def _scaffold_files(name, shape, bundled):
+    """The {relpath: content} map for one scaffold, tokens already substituted.
+    Templates carry only `__NAME__`/`__UNDER__`/`__SOURCE__` placeholders so every
+    `{ext}`/`{a}`/`{paths}` and YAML inline mapping stays literal in the output."""
+    src = _scaffold_source(name, bundled)
+    body = _PROVIDER_FILES if shape == "provider" else _CITIZEN_FILES
+    files = dict(_SHARED_FILES)
+    files.update(body)
+    under = name.replace("-", "_")
+    out = {}
+    for rel, text in files.items():
+        rel_out = rel.replace("__UNDER__", under).replace("__NAME__", name)
+        out[rel_out] = (text.replace("__NAME__", name)
+                            .replace("__UNDER__", under)
+                            .replace("__SOURCE__", src))
+    return out
+
+
+def scaffold(name, shape, root=None, force=False):
+    """Emit a conforming extension tree for `name` in `shape` (provider|citizen)
+    under `root` (default: the current working directory). Returns
+    {name, shape, path, bundled, files:[relpaths], warnings:[...]}. Raises
+    ValueError on a bad shape, a rejected id, an implicit bundled target, or an
+    existing non-empty destination (the scaffold never overwrites, and never lands
+    in `ext/` unless `--root` names it explicitly — bundling is a deliberate act)."""
+    if shape not in SCAFFOLD_SHAPES:
+        raise ValueError(f"shape must be one of {list(SCAFFOLD_SHAPES)} (got {shape!r})")
+    explicit_root = root is not None
+    parent = os.path.abspath(root) if explicit_root else os.path.abspath(os.getcwd())
+    bundled = parent == os.path.join(SKILL_ROOT, "ext")
+    if bundled and not explicit_root:
+        raise ValueError(
+            "creating a bundled extension is a deliberate act — pass `--root "
+            f"{os.path.join(SKILL_ROOT, 'ext')}` explicitly; the scaffold never lands "
+            "in ext/ implicitly (§12 invariant)")
+    problems, warnings = _scaffold_naming(name, bundled)
+    if problems:
+        raise ValueError("; ".join(problems))
+    dest = os.path.join(parent, name)
+    if os.path.isdir(dest) and os.listdir(dest) and not force:
+        raise ValueError(f"{dest} already exists and is not empty — refusing to overwrite "
+                         f"(pass --force to write anyway)")
+    files = _scaffold_files(name, shape, bundled)
+    written = []
+    for rel, text in sorted(files.items()):
+        p = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        written.append(rel)
+    return {"name": name, "shape": shape, "path": dest, "bundled": bundled,
+            "files": written, "warnings": warnings}
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def main(argv=None):
@@ -2204,7 +2901,35 @@ def main(argv=None):
     cf.add_argument("--force", action="store_true",
                     help="run L3/L4 (EXECUTES ext code) for an untrusted root — §7 warning applies")
     cf.add_argument("--json", action="store_true")
+    sc = sub.add_parser("scaffold",
+                        help="emit a pre-wired, conforming extension tree (§12, provider|citizen)")
+    sc.add_argument("name", help="the new extension id (kebab-case, §4.1)")
+    sc.add_argument("--shape", required=True, choices=list(SCAFFOLD_SHAPES),
+                    help="provider (T1 slot+commands) or citizen (T2, every socket class)")
+    sc.add_argument("--dir", dest="scaffold_root",
+                    help="parent directory to write <name>/ into (default: cwd). Naming the "
+                         "skill's ext/ makes it a deliberate bundled extension")
+    sc.add_argument("--force", action="store_true", help="write even if the destination is non-empty")
+    sc.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+
+    # scaffold is a generator, not a scan query — it needs no resolver/report and
+    # must work with no project present, so it runs before the load() below.
+    if args.cmd == "scaffold":
+        try:
+            rep = scaffold(args.name, args.shape, root=args.scaffold_root, force=args.force)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            for w in rep["warnings"]:
+                print(f"warning: {w}", file=sys.stderr)
+            print(f"scaffolded {rep['shape']} extension {rep['name']} at {rep['path']} "
+                  f"({len(rep['files'])} files)")
+            print(f"  next: python3 scripts/extensions.py conform --path {rep['path']} --force")
+        return 0
 
     # Diagnostic CLI is read-only; materialization happens in the lifecycle
     # (programmatic load(persist=True)), never as a side effect of reporting.

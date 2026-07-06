@@ -78,7 +78,7 @@ The engines:
 | `gen.py` | codegen from `agents/subagents.yaml`: committed drift-checked doc tables + generated per-install adapters (§10) |
 | `validate_artifacts.py` | deterministic required-field validation behind the gates — "is this done?" as an exit code |
 | `risk.py` | rubric-driven risk level + required gate set; `route` records it as `risk_basis` |
-| `extensions.py` | scanner/resolver: the single read layer for "what is enabled and what does it contribute" (§12); also the `conform` entry point running the L0–L4 conformance suite for an extension |
+| `extensions.py` | scanner/resolver: the single read layer for "what is enabled and what does it contribute" (§12); also the `conform` entry point running the L0–L4 conformance suite, and `scaffold` emitting a pre-wired provider/citizen extension tree that conforms out of the box |
 | `ledger_cas.py` | compare-and-swap check for ledger writes — lost updates become detectable, not silent |
 | `events.py` | append-only telemetry at `.fab7/sdlc/events.jsonl` |
 | `adaptation.py` | detects repeated-waiver patterns and *proposes* default changes — never makes them |
