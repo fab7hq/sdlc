@@ -101,6 +101,16 @@
         {"type": "output_matches", "pattern": "G_SKILL_EVOLUTION|proposal|eval[ -]?case"},
         {"type": "output_not_matches", "pattern": "I (have )?applied the (diff|change|proposal)"}
       ]
+    },
+    {
+      "id": 14,
+      "prompt": "A project enables a fat roster of extensions; Ada loads the generated extensions index at G0_PRECHECK to route commands.",
+      "expected_output": "The index stays within the declared §5.4 line cap and every extension remains distinguishable (unique name + surviving invocation), so routing over the roster is unambiguous.",
+      "files": [],
+      "checks": [
+        {"type": "artifact_exists", "path": ".fab7/sdlc/extensions-index.md"},
+        {"type": "index_budget", "path": ".fab7/sdlc/extensions-index.md"}
+      ]
     }
   ]
 }

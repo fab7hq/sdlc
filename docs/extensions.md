@@ -418,10 +418,23 @@ prose changing. **Location (sealed-core rule): generated local state**
 `references/extensions-index.md` made core churn with every bundled
 extension and is removed.
 
-**[OPEN] context budget.** Each enabled extension adds a skill description +
-index line to what the agent may load. Lean: hard-cap the index line length,
-keep extension SKILL.md lazy (runtime loads it only when triggered), and treat
-"how many extensions before routing degrades" as an eval question.
+**Context budget (enforced, STORY-028).** Each enabled extension adds a skill
+description + one index line to what the agent may load. The lean is now the
+mechanism:
+
+- **Hard-capped index line.** No roster row exceeds `INDEX_LINE_CAP`
+  (`scripts/extensions.py`, one declared constant tied to this section — 120
+  today). Truncation happens at generation: an over-long purpose is cut with an
+  ellipsis, but the extension's name and canonical invocation always survive, so
+  the roster stays routable and no consumer re-truncates. The total roster
+  budget is derived, not a second knob: rows × cap.
+- **Lazy skill knowledge.** An extension's `skill/` loads only when its native
+  trigger fires (§5.4 above) — it is never resident in core's SKILL.md.
+- **Degradation is an eval, not folklore.** `evals/` case 14 generates a fat
+  roster (N = 24) and the `index_budget` check asserts every line is within cap
+  and every extension stays distinguishable (unique name + surviving
+  invocation) — the deterministic property routing depends on. It runs in
+  `run_evals.py --mode static`, so a cap or truncation regression fails CI.
 
 ### 5.5 Events & hooks (the instance plane)
 
@@ -754,8 +767,16 @@ Resolved by the v2 component model (leans, this revision):
 Still open:
 
 1. **New personas from extensions**: defer to v2 (lean).
-2. **Context budget**: how many enabled extensions before routing/eval quality
-   degrades; needs an eval case, not an opinion.
+2. **Context budget**: ~~how many enabled extensions before routing/eval quality
+   degrades~~ — **resolved (STORY-028, 2026-07-07)**. The index line is
+   hard-capped at generation (`INDEX_LINE_CAP`, §5.4) and a fat-roster eval
+   (`evals/` case 14, N = 24) measures the deterministic routing property:
+   within cap + every extension distinguishable. Measured result: 24 rows,
+   every line at or under 120 chars, 24/24 distinguishable, so the roster fits a
+   bounded budget with routing identity intact. **Reopen signal:** a realistic
+   roster whose routing quality measurably degrades under the cap (a `--mode
+   live` classification miss the static check can't see) — that reopens the
+   design question rather than tuning the cap silently.
 3. **Cross-extension dependencies** (`plan-sync` reading `code-graph`
    output?): disallowed in v1 (lean) — revisit with real demand.
 4. **Extension eval/test integration in core CI**: matrix over `ext/*/tests`

@@ -1416,6 +1416,33 @@ def _ext_invocation(name, command, aliases):
     return f"/fab7-sdlc:{command}" if aliases.get(command) == name else f"/fab7-sdlc:{name}:{command}"
 
 
+# --- Index line budget (§5.4 context-budget lean) --------------------------- #
+# One declared cap governs the roster's width: no index row exceeds
+# INDEX_LINE_CAP characters. An over-long purpose is truncated with an ellipsis
+# so its row fits; the extension's name and canonical invocation ALWAYS survive
+# (a roster that can't name an extension can't route to it — the §5.4
+# distinguishability invariant). The total roster budget is derived, not a
+# second knob: rows × INDEX_LINE_CAP. Changing this constant is a visible core
+# change (§5.4 / §10 item 2).
+INDEX_LINE_CAP = 120
+_ELLIPSIS = "…"
+_ROW_SUFFIX = " |"
+
+
+def _index_row(name_cell, invs, purpose):
+    """One roster row, hard-capped at INDEX_LINE_CAP at generation (§5.4). The
+    name cell and invocations are the routing identity and always survive; only
+    the purpose is truncated (with an ellipsis) to fit — or dropped entirely if
+    the identity alone already fills the line. Never wraps, never drops a row."""
+    prefix = f"| {name_cell} | {', '.join(invs)} | "
+    room = INDEX_LINE_CAP - len(prefix) - len(_ROW_SUFFIX)
+    if room <= 0:
+        purpose = ""
+    elif len(purpose) > room:
+        purpose = purpose[:room - 1] + _ELLIPSIS
+    return f"{prefix}{purpose}{_ROW_SUFFIX}"
+
+
 def extensions_index_body(exts, aliases=None):
     """The index table body: one row per enabled extension. No absolute paths so
     it is deterministic across clones (§5.4)."""
@@ -1429,14 +1456,13 @@ def extensions_index_body(exts, aliases=None):
         for c in (e["manifest"].get("contributes") or {}).get("commands") or []:
             if isinstance(c, dict) and c.get("command"):
                 invs.append(f"`{_ext_invocation(name, c['command'], aliases)}`")
-        purpose = _cell(e["manifest"].get("description", ""))[:100]
         # Degraded marker (§7, AC3) so Ada sees it at G0_PRECHECK. Only annotated
         # when degraded, so a healthy roster is byte-identical to before.
         cell = f"`{_cell(name)}`"
         if e.get("degraded"):
             miss = ", ".join(m["bin"] for m in (e.get("missing_tools") or []) if m.get("bin"))
             cell += f" ⚠️ **degraded** (missing: {_cell(miss)})"
-        rows.append(f"| {cell} | {', '.join(invs)} | {purpose} |")
+        rows.append(_index_row(cell, invs, _cell(e["manifest"].get("description", ""))))
     return "\n".join(rows)
 
 

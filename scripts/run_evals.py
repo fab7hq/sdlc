@@ -7,6 +7,10 @@ Each case may carry a `checks` array. Check types:
   output_matches    {pattern}                  - regex over the agent's final msg
   output_not_matches{pattern}
   event_recorded    {event, gate?, result?}    - matches a line in events.jsonl
+  index_budget      {path}                     - the extensions index at <path>
+    obeys the §5.4 context budget: every row within INDEX_LINE_CAP, total within
+    rows×cap, and every extension distinguishable (unique name + surviving
+    invocation) — the deterministic property routing depends on (STORY-028).
 
 Modes:
   --mode static  (default) — check each case that has evals/golden/<id>/ against
@@ -32,6 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import validate_artifacts as va  # noqa: E402
 import events as ev  # noqa: E402
+import extensions as ext  # noqa: E402
 
 EVALS = os.path.join(ROOT, "evals", "evals.json")
 GOLDEN = os.path.join(ROOT, "evals", "golden")
@@ -71,7 +76,54 @@ def run_check(check, base, output_text):
                         gate=check.get("gate"), result=check.get("result"))
         return (bool(rows), f"event_recorded {check.get('event')}"
                 + ("" if rows else " (no matching event)"))
+    if ctype == "index_budget":
+        return _check_index_budget(os.path.join(base, check["path"]))
     return (False, f"unknown check type: {ctype}")
+
+
+# --------------------------------------------------------------------------- #
+# STORY-028 — the deterministic context-budget signal. Routing over a roster can
+# only stay correct if the index (a) keeps every line within the declared cap
+# and (b) leaves every extension distinguishable — a unique name and a surviving
+# invocation. Live LLM route-classification is a --mode live concern; this
+# static check pins the two properties that classification depends on, so a cap
+# or truncation regression fails CI instead of silently eating routing identity.
+# --------------------------------------------------------------------------- #
+def _check_index_budget(path):
+    if not os.path.isfile(path):
+        return (False, f"index_budget {os.path.basename(path)} (file not found)")
+    lines = open(path, encoding="utf-8").read().splitlines()
+    cap = ext.INDEX_LINE_CAP
+    rows = [ln for ln in lines if ln.startswith("|")]
+    # Drop the header row and the |---| separator; what remains is one row/ext.
+    content = [ln for ln in rows
+               if not ln.startswith("| Extension ") and set(ln) - set("|- ")]
+    over = [ln for ln in content if len(ln) > cap]
+    names, no_invocation = [], []
+    for ln in content:
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        m = re.search(r"`([^`]+)`", cells[0] if cells else "")
+        names.append(m.group(1) if m else ln)
+        if len(cells) < 2 or not re.search(r"`/fab7-sdlc:[^`]+`", cells[1]):
+            no_invocation.append(names[-1])
+    n = len(content)
+    total = sum(len(ln) for ln in content)
+    budget = n * cap
+    dupes = sorted({x for x in names if names.count(x) > 1})
+    max_line = max((len(ln) for ln in content), default=0)
+    problems = []
+    if over:
+        problems.append(f"{len(over)} row(s) over cap {cap} (max {max_line})")
+    if total > budget:
+        problems.append(f"total {total} > budget {budget}")
+    if dupes:
+        problems.append(f"ambiguous names: {', '.join(dupes)}")
+    if no_invocation:
+        problems.append(f"no invocation survived: {', '.join(no_invocation)}")
+    desc = (f"index_budget {os.path.basename(path)}: {n} exts, "
+            f"max_line {max_line}/{cap}, total {total}/{budget}, "
+            f"distinguishable {n - len(dupes) - len(no_invocation)}/{n}")
+    return (not problems, desc + ("" if not problems else f" — {'; '.join(problems)}"))
 
 
 def run_case(case, base, output_text):
