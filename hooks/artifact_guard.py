@@ -7,7 +7,7 @@ immediately — so a gate fires whether or not the model remembered to run the
 check. Also appends a `gate`-type telemetry event recording the validation, the
 harness-guaranteed floor under the model-emitted events.
 
-This hook also doubles as the **single core event dispatcher** (docs/extensions.md
+This hook also carries the **single core event dispatcher** (docs/extensions.md
 §5.5, architecture §8): after its own validation it fans the write out to enabled
 extensions' declarative `contributes.hooks` subscriptions (the v2 hook-record
 vocabulary — `on`/`verb`/`filter`/`run`/`budget_ms`). The dispatch is ordered
@@ -15,6 +15,13 @@ vocabulary — `on`/`verb`/`filter`/`run`/`budget_ms`). The dispatch is ordered
 broken subscriber logs telemetry and NEVER blocks the write. Because dispatch
 lives inside this one hook, the settings files carry only core's two hook entries
 ever; enabling an extension never touches the user's settings.
+
+The matching/execution core is exposed as `dispatch(events, match, proj_root, …)`
+so the SAME dispatcher serves the rest of the §8 event set (STORY-018):
+`scripts/events.py` invokes it from `emit()` for every non-artifact core event
+(`gate:evaluated`, `story:status-changed`, `phase:*`, …) with identical
+guarantees. That call is best-effort and fully fail-open at the emit site — a
+missing/broken dispatcher can never fail the transition that emitted the event.
 
 Path -> contract inference:
   status.yaml                      -> ledger
@@ -143,29 +150,43 @@ def _enabled_extensions(proj_root):
     return result
 
 
+# The core events THIS hook fans out itself on a write (see `_events_for`).
+# `events.emit` must NOT re-dispatch these — the hook already did, on the physical
+# write — or a subscriber would fire twice per transition (STORY-018 review
+# finding 1). The single source of truth the emit path consults.
+HOOK_DISPATCHED_EVENTS = {"artifact:written", "story:status-changed"}
+
+
 def _events_for(kind):
-    """The §8 lifecycle events this PostToolUse hook emits for a write. Every
-    recognized write is an `artifact:written`; a ledger write is additionally a
-    `story:status-changed`. The other §8 events (gate:evaluated, packet:built, …)
-    are emitted by their own components, never by a file write — a subscription to
-    them validates fine but is dispatched elsewhere (V2-M2)."""
+    """The §8 lifecycle events this PostToolUse hook emits for a write (a subset
+    of `HOOK_DISPATCHED_EVENTS`). Every recognized write is an `artifact:written`;
+    a ledger write is additionally a `story:status-changed`. The other §8 events
+    (gate:evaluated, packet:built, …) are emitted by their own components, never
+    by a file write — they fan out through the SAME `dispatch` from `events.emit`
+    (STORY-018)."""
     evs = ["artifact:written"]
     if kind == "ledger":
         evs.append("story:status-changed")
     return evs
 
 
-def _sub_matches(sub, events, art_type):
-    """Does this v2 subscription fire for one of the emitted `events`? For
-    `artifact:written`, an optional `filter.type` narrows to the written artifact
-    type (`art_type`); an absent/empty filter matches any type."""
+def _sub_matches(sub, events, match):
+    """Does this v2 subscription fire for one of the emitted `events`? A record's
+    optional `filter` narrows by envelope field — any of `type`, `subject`,
+    `instance` (STORY-018): every key the filter names must equal the event's
+    `match` value; an absent/empty filter matches every instance of its `on`
+    event (AC3). The pre-018 artifact path only ever filtered on `type`, so its
+    behavior is byte-unchanged (a filter without type/subject/instance still
+    matches)."""
     on = _sub_on(sub)
     if on not in events:
         return False
-    if on == "artifact:written":
-        filt = sub.get("filter")
-        ftype = filt.get("type") if isinstance(filt, dict) else None
-        return ftype is None or ftype == art_type
+    filt = sub.get("filter")
+    if not isinstance(filt, dict) or not filt:
+        return True
+    for key in ("type", "subject", "instance"):
+        if key in filt and filt.get(key) != match.get(key):
+            return False
     return True
 
 
@@ -206,15 +227,30 @@ def _project_ext_trusted(ext, trust):
     return isinstance(rec, dict) and bool(rec.get("decided_by"))
 
 
-def _dispatch(kind, art_type, rel, abs_target, core_ok, proj_root):
-    """Fan a recognized artifact write out to enabled extensions' subscriptions:
-    extension-name order, each executable verb time-bounded, fail-open (§8)."""
+def dispatch(events, match, proj_root, payload=None, abs_target=None):
+    """Fan ONE lifecycle trigger out to enabled extensions' hook subscriptions —
+    the SINGLE shared dispatcher (docs/architecture.md §8), used by BOTH the
+    PostToolUse artifact path (`_dispatch`) and `events.emit` for every other
+    core event (STORY-018). Same guarantees on every event kind:
+
+      events   the event kind(s) this trigger emits (`artifact:written`
+               [+ `story:status-changed`] for a write; a single event for emit()).
+      match    {type, subject, instance} matched against each record's `filter`.
+      payload  extra fields merged into an `enqueue` outbox record (the artifact
+               path carries artifact/kind/type/valid; emit carries the envelope).
+      abs_target  the written file for a `validate` verb (artifact path only;
+               None on the emit path, where `validate` never executes — it is
+               own-artifact-type only, §8).
+
+    Extension-name order, per-record `budget_ms`, fail-open — a broken subscriber
+    logs telemetry and NEVER propagates (§8). Never raises."""
     if str(os.environ.get("FAB7_SDLC_DISPATCH", "")).lower() == "off":
         return
+    match = match or {}
     enabled, resolver, trust = _enabled_extensions(proj_root)
     if not enabled:
         return
-    events = _events_for(kind)
+    tel = match.get("instance") or match.get("subject") or "?"
     for ext in sorted(enabled, key=lambda e: e.get("name") or ""):
         subs = (ext.get("manifest", {}).get("contributes") or {}).get("hooks") or []
         if not subs:
@@ -225,37 +261,58 @@ def _dispatch(kind, art_type, rel, abs_target, core_ok, proj_root):
             continue
         if not _project_ext_trusted(ext, trust):
             _dispatch_event(f"dispatch:{ext.get('name')}", "blocked",
-                            "untrusted project extension — tier-2 hooks not dispatched", rel, proj_root)
+                            "untrusted project extension — tier-2 hooks not dispatched", tel, proj_root)
             continue
         for sub in subs:
-            if isinstance(sub, dict) and _sub_matches(sub, events, art_type):
-                _run_subscription(ext, sub, kind, art_type, rel, abs_target, core_ok, resolver, proj_root)
+            if isinstance(sub, dict) and _sub_matches(sub, events, match):
+                _run_subscription(ext, sub, match, payload or {}, abs_target, resolver, proj_root)
 
 
-def _run_subscription(ext, sub, kind, art_type, rel, abs_target, core_ok, resolver, proj_root):
+def _dispatch(kind, art_type, rel, abs_target, core_ok, proj_root):
+    """Artifact-path adapter (PostToolUse): a recognized write fans out through
+    the shared `dispatch`. The `match`/`payload` are shaped so behavior is
+    byte-identical to the pre-018 dispatcher (the enqueue record still carries
+    artifact/kind/type/valid; telemetry `path` is still the artifact rel)."""
+    dispatch(_events_for(kind), {"type": art_type, "instance": rel}, proj_root,
+             payload={"artifact": rel, "kind": kind, "type": art_type, "valid": core_ok},
+             abs_target=abs_target)
+
+
+def _run_subscription(ext, sub, match, payload, abs_target, resolver, proj_root):
     name = ext.get("name") or "?"
     on, verb = _sub_on(sub), sub.get("verb")
     label = f"dispatch:{name}:{on}:{verb}"
+    tel = match.get("instance") or match.get("subject") or "?"
     try:
         if verb == "enqueue":
-            _enqueue(name, {"on": on, "verb": "enqueue", "artifact": rel, "kind": kind,
-                            "type": art_type, "valid": core_ok, "ext": name}, proj_root)
-            _dispatch_event(label, "pass", None, rel, proj_root)
+            rec = {"on": on, "verb": "enqueue", "ext": name}
+            rec.update(payload)
+            _enqueue(name, rec, proj_root)
+            _dispatch_event(label, "pass", None, tel, proj_root)
         elif verb == "validate":
-            rc = _run_validator(ext, sub, abs_target, resolver, proj_root)
-            _dispatch_event(label, "pass" if rc == 0 else "blocked",
-                            None if rc == 0 else f"validator exit {rc}", rel, proj_root)
+            if abs_target is None:
+                # `validate` is own-artifact-type only (§8) — it needs the written
+                # artifact, which only arrives via `artifact:written`. On a
+                # non-artifact event there is nothing to validate: observe, never
+                # execute (unreachable in practice — a `validate` record requires
+                # filter.type, which can't match a typeless envelope; belt only).
+                _dispatch_event(label, "pass",
+                                "validate without an artifact target — not executed", tel, proj_root)
+            else:
+                rc = _run_validator(ext, sub, abs_target, resolver, proj_root)
+                _dispatch_event(label, "pass" if rc == 0 else "blocked",
+                                None if rc == 0 else f"validator exit {rc}", tel, proj_root)
         elif verb in ("annotate", "propose"):
             # Reserved verbs (§8): accepted at validation, but their dispatch is
             # V2-M2. Observe only — never execute, never touch a core outcome.
             _dispatch_event(label, "pass", f"reserved verb {verb!r} — not dispatched (V2-M2)",
-                            rel, proj_root)
+                            tel, proj_root)
         else:
-            _dispatch_event(label, "blocked", f"unsupported verb {verb!r}", rel, proj_root)
+            _dispatch_event(label, "blocked", f"unsupported verb {verb!r}", tel, proj_root)
     except subprocess.TimeoutExpired:
-        _dispatch_event(label, "blocked", f"timeout after {_dispatch_budget(sub)}s", rel, proj_root)
+        _dispatch_event(label, "blocked", f"timeout after {_dispatch_budget(sub)}s", tel, proj_root)
     except Exception as exc:  # noqa: BLE001 - fail-open: a subscriber never breaks the write
-        _dispatch_event(label, "blocked", f"{type(exc).__name__}: {exc}"[:200], rel, proj_root)
+        _dispatch_event(label, "blocked", f"{type(exc).__name__}: {exc}"[:200], tel, proj_root)
 
 
 def _enqueue(name, record, proj_root):

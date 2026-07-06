@@ -191,11 +191,61 @@ def emit(event, subject, instance, actor, outcome=None, path=None):
     `{event, subject, instance, actor, outcome, ts}`. Thin wrapper over append()
     — raises ValueError on an unknown core event or a missing envelope key. The
     caller decides whether emission is best-effort (wrap and swallow) or not;
-    emission is never load-bearing for the transition it records."""
+    emission is never load-bearing for the transition it records.
+
+    After the record is durably appended, the event fans out to enabled
+    extensions' hook subscriptions through the single shared dispatcher
+    (STORY-018) — best-effort and fully fail-open, so dispatch can never turn a
+    successful emit into a failure."""
     rec = {"event": event, "subject": subject, "instance": instance, "actor": actor}
     if outcome is not None:
         rec["outcome"] = outcome
-    return append(rec, path=path)
+    written = append(rec, path=path)
+    _dispatch_envelope(event, subject, instance, path)
+    return written
+
+
+def _proj_root_for(path):
+    """The project root (parent of `.fab7/sdlc/`) for a log path, or None — so the
+    dispatcher scans the right project's enabled extensions."""
+    p = os.path.abspath(path or default_log_path())
+    parts = p.replace("\\", "/").split("/.fab7/sdlc/")
+    return parts[0] if len(parts) == 2 else None
+
+
+def _dispatch_envelope(event, subject, instance, path):
+    """Fan a just-emitted CORE envelope event out to enabled extensions' hook
+    subscriptions via the ONE shared dispatcher (`hooks/artifact_guard.py`),
+    STORY-018. Scope is precisely the non-hook-owned core events (AC1):
+
+      * legacy bare-type telemetry (no `:`) and `<ext>:*` namespaced events are
+        NOT in `V2_CORE_EVENTS` → skipped here;
+      * the write-triggered events the PostToolUse hook already fans out
+        (`artifact:written`, `story:status-changed` — `HOOK_DISPATCHED_EVENTS`)
+        are skipped so a subscriber never fires twice per transition;
+      * everything else (`gate:evaluated`, `phase:*`, `packet:built`,
+        `result:returned`, `scan:completed`, `extension:enabled/disabled`)
+        dispatches here.
+
+    Best-effort and FULLY fail-open (AC4): a missing dispatcher, a broken
+    extension layer, or a crashing subscriber can NEVER fail the emit() that
+    already recorded the transition. Kept a LAZY import so events.py stays
+    zero-dep — importable without the extension/validation layer. The dispatcher
+    loads extensions read-only (persist=False), which emits nothing, so this
+    never mutates config and never recurses."""
+    try:
+        if event not in V2_CORE_EVENTS:      # bare types + <ext>:* never fan out here
+            return
+        hooks_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
+        if hooks_dir not in sys.path:
+            sys.path.insert(0, hooks_dir)
+        import artifact_guard as guard  # noqa: PLC0415 - lazy: keep events.py zero-dep
+        if event in guard.HOOK_DISPATCHED_EVENTS:  # the hook already fanned these out
+            return
+        env = {"subject": subject, "instance": instance, "type": None}
+        guard.dispatch([event], env, _proj_root_for(path), payload=dict(env))
+    except Exception:  # noqa: BLE001 - emission/dispatch is never load-bearing
+        return
 
 
 def read_all(path=None):

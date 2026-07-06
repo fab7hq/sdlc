@@ -433,15 +433,23 @@ is constrained to the extension's own namespace. Everything else observes.
 Hooks can never block or alter a core outcome — the only way to *influence*
 an outcome is a decoration (§1 corollary 4).
 
-**Dispatch (decided): single core dispatcher.** The settings files carry only
-core's two hook entries, ever; the artifact hook doubles as the dispatcher —
-after its own validation it reads the enabled manifests' subscriptions and
-executes matching hook records **in extension-name order, time-bounded per
-extension (`budget_ms`), fail-open** (a broken subscriber logs a telemetry
-event and never blocks the write; `validate` is the declared exception). One
-process per edit regardless of extension count, one place to reason about
-ordering and budgets, and enabling an extension never touches the user's
-settings files again. Every hook run appends a telemetry line.
+**Dispatch (decided, implemented — STORY-018): single core dispatcher.** The
+settings files carry only core's two hook entries, ever; the artifact hook
+carries the one dispatcher and exposes it (`dispatch(events, match, proj_root,
+…)`) so the SAME matching/execution serves the whole event set — the PostToolUse
+path fans out `artifact:written` on a write, and `events.emit` fans out every
+other core event (`gate:evaluated`, `story:status-changed`, `phase:*`, …). A
+record's optional `filter` matches the envelope's `type`/`subject`/`instance`;
+a filterless record matches every instance of its `on` event. Matching records
+execute **in extension-name order, time-bounded per extension (`budget_ms`),
+fail-open** (a broken subscriber logs a telemetry event and never blocks the
+transition; `validate` — own artifact type only — is the declared exception; the
+reserved `annotate`/`propose` are observed-not-executed until the first bridge
+extension). Emission is fail-open at the call site too — a broken/absent
+dispatcher never fails the transition it records. One process per edit regardless
+of extension count, one place to reason about ordering and budgets, and enabling
+an extension never touches the user's settings files again. Every hook run
+appends a telemetry line.
 
 ### 5.6 Gate strengthening, evidence slots & capability slots
 

@@ -1,8 +1,11 @@
 # Fab7 SDLC Core Architecture
 
 Status: describes core as shipped (mechanism v1) plus the **component model
-v2** (design draft — §6–§8; the parts marked *v2* are not yet implemented) ·
-Owner: brian
+v2**, now largely implemented — §6 decoration algebra, §7 points registry, and
+§8 events + dispatch are shipped (see each section's own note). Still deferred:
+the `annotate`/`propose` hook verbs (execution lands with the first bridge
+extension) and the `command:*`/`template:*`/`phase:*` points sockets (§7,
+FOLLOWUP-EXT-8). · Owner: brian
 Companion doc: [`docs/extensions.md`](extensions.md) — the extension system
 (manifest, scan roots, naming, trust, developer contract). This doc describes
 **core**: what it is made of, how each component is structured, its lifecycle,
@@ -492,9 +495,9 @@ persisted scan / enable / disable); `gate:evaluated` (gate-check),
 `phase:entered`/`exited` (route, gate-check), `story:status-changed`
 (update-status), `packet:built`/`result:returned` (Ada, per
 `references/agents.md`) are instructed in the owning procedures;
-`artifact:written` stays with the PostToolUse hook. Dispatching the
-non-artifact events to subscribers is STORY-018 — until then these lines are
-recorded but only the artifact path fans out.
+`artifact:written` stays with the PostToolUse hook. Every OTHER emitted event
+fans out to subscribers through the SAME dispatcher from `events.emit`
+(STORY-018) — see *Dispatch* below.
 
 **Hook verbs (closed set):**
 
@@ -511,15 +514,20 @@ block or alter a core outcome — the only way to *influence* an outcome is a
 decoration (§6), which is composed, ordered, and algebra-bound. Network calls
 happen only in extension *commands*, never in hook execution.
 
-**Dispatch: single core dispatcher (decided).** The user's settings files
-carry only core's two hook entries, ever. The artifact hook doubles as the
-dispatcher: after its own validation it reads the enabled manifests'
-subscriptions and executes matching hook records **in extension-name order,
-time-bounded per subscriber (`budget_ms`), fail-open** (`validate` is the
-declared exception). One process per edit regardless of extension count, one
-place to reason about ordering and budgets, and enabling an extension never
-touches settings files again. Every hook run appends a telemetry line to
-`events.jsonl`.
+**Dispatch: single core dispatcher (decided, implemented — STORY-018).** The
+user's settings files carry only core's two hook entries, ever. The artifact
+hook (`hooks/artifact_guard.py`) exposes the matching/execution core as
+`dispatch(events, match, proj_root, …)`: the PostToolUse path calls it for
+`artifact:written` (+ `story:status-changed`) on a write, and `events.emit`
+calls the SAME function for every other core event. Matching hook records run
+**in extension-name order, time-bounded per subscriber (`budget_ms`), fail-open**
+(`validate`, own artifact type only, is the declared exception). The reserved
+verbs `annotate`/`propose` are observed-not-executed (their execution lands with
+the first bridge extension). Emission is fail-open at the call site too — a
+broken or absent dispatcher can never fail the transition it records. One process
+per edit regardless of extension count, one place to reason about ordering and
+budgets, and enabling an extension never touches settings files again. Every
+hook run appends a telemetry line to `events.jsonl`.
 
 Growing the event set is a core change (versioned; see `docs/extensions.md`
 §10 open question 6 — validate sufficiency with the first bridge extension
