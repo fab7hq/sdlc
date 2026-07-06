@@ -202,6 +202,41 @@ class TestParity(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# FOLLOWUP-EXT-11 (STORY-027 AC6) — a contested single-arity evidence slot where
+# one contender is degraded STAYS contested. An outage never picks a winner; the
+# materialized grant remains the only resolution. The invariant holds because the
+# contest is computed from manifest DECLARATIONS (resolve_evidence_grants), not
+# live availability, and resolve_evidence checks the contested set BEFORE it
+# filters records — so degrading a contender cannot collapse the contest.
+# --------------------------------------------------------------------------- #
+class TestContestedTimesDegraded(unittest.TestCase):
+    def test_degrading_one_contender_does_not_pick_the_other(self):
+        a = br_ext("code-graph")
+        z = br_ext("gitlab-graph")
+        grants, contested, _d, _ch = ext.resolve_evidence_grants([a, z], {})
+        self.assertEqual(contested, [("blast-radius", ["code-graph", "gitlab-graph"])])
+        # gitlab-graph goes degraded (its provide decoration is dormant)
+        r = ext.Resolver([a, z], {}, {}, grants, contested, degraded={"gitlab-graph"})
+        recs, is_contested = r.resolve_evidence("blast-radius")
+        self.assertTrue(is_contested, "an outage must not resolve a contested slot")
+        self.assertEqual(recs, [], "the healthy contender must NOT win by the other's outage")
+        # the healthy contender's provide IS still live as a raw decoration — it is
+        # the arity chokepoint (contest), not availability, that withholds it.
+        self.assertTrue(r.decorations("evidence:blast-radius", mode="provide", ext="code-graph"))
+
+    def test_materialized_grant_is_the_only_resolution(self):
+        a = br_ext("code-graph")
+        z = br_ext("gitlab-graph")
+        cfg = {"evidence_grants": {"blast-radius": "code-graph"}}
+        grants, contested, _d, _ch = ext.resolve_evidence_grants([a, z], cfg)
+        self.assertEqual(contested, [])                       # a grant resolves it
+        r = ext.Resolver([a, z], {}, {}, grants, contested, degraded={"gitlab-graph"})
+        recs, is_contested = r.resolve_evidence("blast-radius")
+        self.assertFalse(is_contested)
+        self.assertEqual([x["ext"] for x in recs], ["code-graph"])   # the granted winner
+
+
+# --------------------------------------------------------------------------- #
 # AC1/AC2 — the CLI surfaces: contested exit codes + the scan report line
 # --------------------------------------------------------------------------- #
 class TestCLI(unittest.TestCase):
@@ -230,18 +265,13 @@ class TestCLI(unittest.TestCase):
             ext.load = orig
         return rc, out.getvalue(), err.getvalue()
 
-    def test_strengthens_input_contested_exits_nonzero(self):
-        exts = [br_ext("code-graph"), br_ext("gitlab-graph")]
-        rc, out, err = self._run(["strengthens", "--input", "blast-radius"], exts)
-        self.assertEqual(rc, 1)
-        self.assertEqual(json.loads(out), [])         # empty payload
-        self.assertIn("contested", err)
-        self.assertIn("evidence_grants", err)
-
-    def test_strengthens_input_granted_exits_zero(self):
+    def test_decorations_target_evidence_granted_exits_zero(self):
+        # was `strengthens --input` (removed STORY-027) — the granted evidence slot
+        # now resolves through `decorations --target evidence:<slot>`.
         exts = [br_ext("code-graph"), br_ext("gitlab-graph")]
         cfg = {"evidence_grants": {"blast-radius": "code-graph"}}
-        rc, out, err = self._run(["strengthens", "--input", "blast-radius"], exts, cfg)
+        rc, out, err = self._run(
+            ["decorations", "--target", "evidence:blast-radius", "--json"], exts, cfg)
         self.assertEqual(rc, 0)
         self.assertEqual([x["ext"] for x in json.loads(out)], ["code-graph"])
 

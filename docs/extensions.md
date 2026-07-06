@@ -34,6 +34,13 @@ manifest is bundled and version-locked), closing FOLLOWUP-EXT-6. The
 `extensions.py points` registry now freezes the slot vocabulary as public API,
 so the neutral name is the one that ships (`scanner reports an unknown legacy
 key clearly`).
+Decided (brian, 2026-07-07): **straight to v2, no backward compatibility** — the
+v1 per-capability query CLI forms (slot resolution + the strengthening/evidence
+listers) are REMOVED, not kept as aliases; the one generic query
+`decorations --target <kind>:<id>` (§5.6) is the whole public query surface. No
+deprecation shim, warning, or grace path. Manifest sugar keys
+(`contributes.*`/`provides`/`strengthens:`) are the authoring API and are
+untouched — the removal is of query spellings, never a capability (STORY-027).
 
 ---
 
@@ -124,6 +131,9 @@ description: "Cross-repo code graph: blast-radius scopes, /fab7-sdlc:explore"
 requires_core: ">=0.1"           # semver range against core VERSION
 requires_tools:                  # external binaries; checked at setup, never auto-installed
   - {bin: codegraph, install_url: "https://github.com/colbymchenry/codegraph", optional: true}
+                                 # optional `contributions: [<target>...]` scopes a missing binary to
+                                 # only those decoration targets (§7 per-contribution degradation);
+                                 # omit it and a missing binary degrades the WHOLE extension (default)
 trust_tier: 2                    # 0 knowledge · 1 commands · 2 setup/hooks/events (§7)
 source: "fab7hq/code-graph@<sha>"   # provenance; third-party MUST pin a sha
 
@@ -289,9 +299,10 @@ A single `resolve(kind, name) -> path | definition` used by gen.py, the artifact
 hook, gate-check, and the lazy-load convention. Resolution order: exact core
 match → enabled extensions by precedence. The resolver is also the *only* place
 that reads the scan result, so enable/disable is one state change, everywhere.
-v2 adds the generic query — `extensions.py decorations --target <kind>:<id>`
-(§5.6) — which supersedes the per-feature queries; `resolve --slot` and
-`strengthens --gate/--input` remain as thin aliases.
+The `resolve command|artifact-type` CLI stays (command/artifact-type lookup); the
+generic query `extensions.py decorations --target <kind>:<id>` (§5.6) is the whole
+per-capability surface. The v1 per-capability query subcommands it superseded were
+**removed** in v2 (STORY-027) — see the 2026-07-07 Decided line; no alias remains.
 
 ### 4.5 Path rules — why copying an extension can't break it
 
@@ -493,9 +504,11 @@ materializes exactly like a flat alias (§4.3): a sole provider is auto-granted
 into `.fab7/sdlc/extensions.yaml` under `evidence_grants:` and thereafter sticky;
 a contested slot is granted to nobody and surfaced in the scan report
 (`evidence slot 'blast-radius' contested (…) — assign it in … evidence_grants:`)
-for a human to resolve. `strengthens --input <slot>` /
-`decorations --target evidence:<slot>` return empty and exit non-zero while
-contested.
+for a human to resolve. `decorations --target evidence:<slot>` returns empty and
+exits non-zero while contested. A contested single-arity slot where one contender
+is **degraded stays contested** (FOLLOWUP-EXT-11): the contest is computed from
+manifest declarations, not live availability, so an outage never silently promotes
+the surviving contender — the materialized grant is the only resolution.
 
 **Capability slots (sealed-core resolution).** So a core task can name a
 *capability* — "the enabled discovery provider", "the enabled strengthening
@@ -504,27 +517,23 @@ queries from enabled manifests at scan time. Nothing in core hardcodes an
 extension name or an `{ext}/...` invocation:
 
 ```bash
-# v2 — the one generic query core prose converges on:
-python3 scripts/extensions.py decorations --target gate:G2_SCOPE
+# v2 — the one generic query for every per-capability lookup:
+python3 scripts/extensions.py decorations --target gate:G2_SCOPE --mode strengthen
 python3 scripts/extensions.py decorations --target evidence:blast-radius
 python3 scripts/extensions.py decorations --target slot:discovery-provider
-
-# v1 queries, kept as thin aliases of the above:
-python3 scripts/extensions.py resolve --slot discovery-provider
-python3 scripts/extensions.py strengthens --gate G2_SCOPE
-python3 scripts/extensions.py strengthens --input blast-radius
 
 # RUN a gate's strengthening checks fail-closed (§6 polarity), not just list them:
 python3 scripts/extensions.py run-checks --gate G2_SCOPE --sub a=<scopeA> --sub b=<scopeB>
 ```
 
-The converged idiom for core task prose is one sentence shape: *"apply the
-enabled decorations for `<target>`: `python3 scripts/extensions.py
-decorations --target <target>`"* — replacing the three different incantations
-core tasks used in v1, and now **CI-enforced**: `tests/test_sealed_core.py`
-bans `resolve --slot` / `strengthens --gate` / `strengthens --input` from core
-prose (tasks/, SKILL.md, references/, checklists/); they remain in `scripts/`
-as thin aliases. For an exclusive slot whose consumer must *run* the provider's
+The v1 per-capability query subcommands (slot resolution + the strengthening and
+evidence listers) were **removed** in v2 — no alias survives (see the 2026-07-07
+Decided line). `decorations --target <kind>:<id>` is the whole surface, and the
+converged idiom for core task prose is one sentence shape: *"apply the enabled
+decorations for `<target>`: `python3 scripts/extensions.py decorations --target
+<target>`"*. This is **CI-enforced**: `tests/test_sealed_core.py` fails if a
+removed form reappears on any runtime surface (core, `ext/`, `docs/`) — the forms
+no longer exist to alias. For an exclusive slot whose consumer must *run* the provider's
 commands (e.g. `discovery-provider`), the idiom is two targets: apply the slot
 decorations to name the sole filler (empty, or two-plus filling it — contested —
 means **no usable provider**, the documented degraded path), then apply that

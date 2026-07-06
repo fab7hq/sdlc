@@ -12,9 +12,12 @@ Entering/leaving the state across scans appends an `extension_degraded`
 telemetry line. A healthy roster is byte-identical to the pre-degradation
 behavior (single-provider parity).
 
-Per-contribution degradation for `optional: true` tools (AC4) is NOT
-distinguishable under today's manifest vocabulary, so the WHOLE extension
-degrades; distinguishing it needs a new manifest key (FOLLOWUP-EXT-10).
+Per-contribution degradation (FOLLOWUP-EXT-10, closed in STORY-027): a
+`requires_tools` entry MAY carry `contributions: [<target>...]` to scope a missing
+binary to only those decoration targets, leaving the rest of the extension
+healthy. An UNSCOPED entry (no `contributions` key) still degrades the whole
+extension — the simple default. `optional` is surfaced but never changes the
+outcome.
 """
 import io
 import json
@@ -191,16 +194,91 @@ class TestIndexMarker(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# AC4 — optional tool: whole extension degrades (not distinguishable), documented
+# AC4 — UNSCOPED tool: whole extension degrades (the simple default), documented
 # --------------------------------------------------------------------------- #
 class TestOptionalWholeExtension(unittest.TestCase):
     def test_optional_missing_still_degrades_whole_extension(self):
-        # The stop condition forbids inventing a tool->contribution manifest key,
-        # so an optional missing tool degrades the whole extension; `optional` is
-        # surfaced but does not change the outcome under today's schema.
+        # An UNSCOPED requires_tools entry (no `contributions`) degrades the whole
+        # extension whether or not it is `optional`; `optional` is surfaced but does
+        # not change the outcome.
         e = cg_ext(optional=True)
         self.assertEqual(ext.detect_degraded([e], env=NO_PATH), {"code-graph"})
         self.assertTrue(e["missing_tools"][0]["optional"])
+        self.assertEqual(e["degraded_targets"], [])   # unscoped -> whole, no per-target set
+
+
+# --------------------------------------------------------------------------- #
+# FOLLOWUP-EXT-10 (STORY-027) — per-contribution `requires_tools` scoping. A
+# missing binary scoped via `contributions: [<target>...]` dormants ONLY those
+# targets; the rest of the extension stays healthy and its commands stay invocable.
+# --------------------------------------------------------------------------- #
+class TestPerContributionScoping(unittest.TestCase):
+    def _scoped_ext(self, contributions):
+        """cg_ext with the tool scoped to `contributions` (gate strengthening only,
+        by default). code-graph declares gate:G2_SCOPE / evidence:blast-radius /
+        slot:discovery-provider / persona:capability_scout add-command."""
+        e = cg_ext()
+        e["manifest"]["requires_tools"][0]["contributions"] = contributions
+        return e
+
+    def test_scoped_missing_tool_degrades_only_named_targets(self):
+        e = self._scoped_ext(["gate:G2_SCOPE"])
+        degraded = ext.detect_degraded([e], env=NO_PATH)
+        self.assertEqual(degraded, set())             # NOT wholly degraded
+        self.assertFalse(e["degraded"])
+        self.assertEqual(e["degraded_targets"], ["gate:G2_SCOPE"])
+
+    def test_scoped_resolver_dormants_only_that_target(self):
+        e = self._scoped_ext(["gate:G2_SCOPE"])
+        ext.detect_degraded([e], env=NO_PATH)
+        r = ext.Resolver([e], {}, {"discovery-provider": "code-graph"},
+                         {"blast-radius": "code-graph"}, [], set())  # NOT in whole-degraded set
+        # the scoped target is dormant (skipped-with-log)...
+        self.assertEqual(r.decorations("gate:G2_SCOPE", mode="strengthen"), [])
+        self.assertIn(("gate:G2_SCOPE", "strengthen"),
+                      {(s["target"], s["mode"]) for s in r.skipped_decorations()})
+        # ...but the unscoped contributions stay LIVE
+        self.assertTrue(r.decorations("evidence:blast-radius", mode="provide"))
+        self.assertIsNotNone(r.resolve_slot("discovery-provider"))
+        self.assertIsNotNone(r.resolve_command("code-graph:explore"))  # commands invocable
+
+    def test_scoped_slot_fill_dormants_the_slot_only(self):
+        e = self._scoped_ext(["slot:discovery-provider"])
+        ext.detect_degraded([e], env=NO_PATH)
+        r = ext.Resolver([e], {}, {"discovery-provider": "code-graph"},
+                         {"blast-radius": "code-graph"}, [], set())
+        self.assertIsNone(r.resolve_slot("discovery-provider"))       # slot dormant
+        checks = r.decorations("gate:G2_SCOPE", mode="strengthen")    # gate unaffected
+        self.assertEqual([c["ext"] for c in checks], ["code-graph"])
+
+    def test_malformed_or_empty_scope_falls_back_to_whole(self):
+        # A non-list or empty `contributions` is conservative: degrade the whole
+        # extension (never silently guard nothing).
+        for bad in ([], "gate:G2_SCOPE", {}, [123], [""]):
+            e = self._scoped_ext(bad)
+            self.assertEqual(ext.detect_degraded([e], env=NO_PATH), {"code-graph"},
+                             f"contributions={bad!r} must fall back to whole-ext")
+
+    def test_scope_degraded_surfaced_in_load_report(self):
+        # An ext degraded only in scope appears under report['scope_degraded'],
+        # NOT report['degraded'] (which stays whole-ext).
+        proj = tempfile.mkdtemp(); os.makedirs(os.path.join(proj, ".fab7/sdlc"))
+        bundled = tempfile.mkdtemp()
+        d = write_provider(bundled)
+        # rewrite the manifest to scope the tool to the gate only
+        man = os.path.join(d, "extension.yaml")
+        with open(man, encoding="utf-8") as fh:
+            text = fh.read()
+        text = text.replace(
+            'requires_tools:\n  - {bin: "codegraph", install_url: "https://ex/cg", optional: true}',
+            'requires_tools:\n  - {bin: "codegraph", install_url: "https://ex/cg", '
+            'optional: true, contributions: ["gate:G2_SCOPE"]}')
+        with open(man, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        _, rep = ext.load(project_root=proj, roots=_roots(bundled), persist=False, env=NO_PATH)
+        self.assertEqual(rep["degraded"], [])                     # not whole
+        self.assertIn("code-graph", rep["scope_degraded"])
+        self.assertEqual(rep["scope_degraded"]["code-graph"]["targets"], ["gate:G2_SCOPE"])
 
 
 # --------------------------------------------------------------------------- #
@@ -284,13 +362,6 @@ class TestCLIAndParity(unittest.TestCase):
         rc, out, err = self._run(["status", "code-graph"], r, report)
         self.assertIn("degraded", out)
         self.assertIn("codegraph", out)
-
-    def test_strengthens_gate_logs_skip(self):
-        r, report = self._degraded_env()
-        rc, out, err = self._run(["strengthens", "--gate", "G2_SCOPE"], r, report)
-        self.assertEqual(json.loads(out), [])          # dormant -> empty payload
-        self.assertIn("SKIPPED", err)
-        self.assertIn("core floor", err)
 
     def test_decorations_logs_skip(self):
         r, report = self._degraded_env()

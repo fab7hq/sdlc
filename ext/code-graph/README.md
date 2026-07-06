@@ -42,10 +42,10 @@ When enabled, the extension also strengthens core gates from its manifest
 
 - **`G2_SCOPE`** — verifies write scopes by **blast radius**, catching
   overlapping modifications that path prefixes miss
-  (`scripts/extensions.py strengthens --gate G2_SCOPE`).
+  (`scripts/extensions.py decorations --target gate:G2_SCOPE --mode strengthen`).
 - **`blast-radius`** — supplies a blast-radius command as impact/ripple evidence
   for risk scoring, scope derivation, and review
-  (`scripts/extensions.py strengthens --input blast-radius`).
+  (`scripts/extensions.py decorations --target evidence:blast-radius`).
 
 See [`docs/extensions.md`](../../docs/extensions.md) §5.6 for the slot/strengthening
 mechanism and §9 for the reference-extension roadmap.

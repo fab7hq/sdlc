@@ -1,13 +1,15 @@
 """STORY-012 — manifest normalization + the generic `decorations --target` query.
+STORY-027 — straight to v2: the v1 query forms and their byte-parity machinery are
+gone. These tests pin the surviving surface directly on the decoration records.
 
 The ergonomic manifest keys are sugar over two internal record shapes
 (docs/extensions.md §3.1, docs/architecture.md §6). These tests pin: every sugar
 key normalizes to the right decoration/hook record; the generic
 `decorations --target` query composes {ext}-expanded records in extension-name
-order with mode/ext filters; the v1 queries (resolve --slot, strengthens --gate,
-strengthens --input) delegate to the records with BYTE-IDENTICAL output (NFR-2
-parity); hook records parse + expose while dispatch stays untouched; and the
-points registry (STORY-011) is unaffected.
+order with mode/ext filters; every capability the removed v1 forms once answered
+(slot fill, gate strengthening, evidence provision) is reachable through
+`decorations(...)`; hook records parse + expose while dispatch stays untouched;
+and the points registry (STORY-011) is unaffected.
 """
 import io
 import json
@@ -33,40 +35,6 @@ def bundled_resolver():
     slots, _ = ext.resolve_slots(enabled)
     aliases, *_ = ext.resolve_aliases(enabled, {}, ext.core_command_names())
     return ext.Resolver(enabled, aliases, slots), enabled
-
-
-# --------------------------------------------------------------------------- #
-# The reference (pre-normalization) implementations of the three v1 queries,
-# copied verbatim from the STORY-009/011 resolver. Parity tests assert the new
-# record-delegating methods produce byte-identical output against these.
-# --------------------------------------------------------------------------- #
-def ref_strengthens_for_gate(r, gate):
-    out = []
-    for e in sorted(r._enabled, key=lambda x: x["name"]):
-        for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
-            if isinstance(s, dict) and s.get("gate") == gate and s.get("check"):
-                out.append({"ext": e["name"], "gate": gate,
-                            "evidence": s.get("evidence", ""),
-                            "check": r.expand(e, s["check"])})
-    return out
-
-
-def ref_strengthens_inputs(r, slot):
-    out = []
-    for e in sorted(r._enabled, key=lambda x: x["name"]):
-        for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
-            if isinstance(s, dict) and s.get("input") == slot and s.get("command"):
-                out.append({"ext": e["name"], "input": slot,
-                            "command": r.expand(e, s["command"])})
-    return out
-
-
-def ref_resolve_slot(r, slot):
-    owner = r._slots.get(slot)
-    if not owner:
-        return None
-    cmds = [r._cmd_result(e, c) for (e, c) in r._commands.values() if e["name"] == owner]
-    return {"slot": slot, "ext": owner, "commands": cmds}
 
 
 # --------------------------------------------------------------------------- #
@@ -211,53 +179,53 @@ class TestDecorationsQuery(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
-# AC3 — v1 queries are thin aliases; BYTE-IDENTICAL parity (NFR-2)
+# AC1/AC2 (STORY-027) — the v1 CLI forms are removed; every capability they
+# answered is reachable via `decorations(...)`. This is the coverage the retired
+# byte-parity tests used to give, re-expressed as direct assertions on the records.
 # --------------------------------------------------------------------------- #
-class TestV1Parity(unittest.TestCase):
-    def test_strengthens_for_gate_byte_identical(self):
-        r, _ = bundled_resolver()
-        for gate in ("G2_SCOPE", "G4_REVIEW", "G_NOPE"):
-            self.assertEqual(json.dumps(r.strengthens_for_gate(gate)),
-                             json.dumps(ref_strengthens_for_gate(r, gate)))
+class TestV1CapabilityViaDecorations(unittest.TestCase):
+    def test_slot_fill_reachable_and_expanded(self):
+        # was resolve_slot / `resolve --slot`
+        r, enabled = bundled_resolver()
+        fills = r.decorations("slot:discovery-provider", mode="fill")
+        self.assertEqual([d["ext"] for d in fills], ["skills-discover"])  # sole filler
+        cmds = r.decorations(mode="add-command", ext="skills-discover")
+        self.assertTrue(any(c["payload"]["command"] == "find-skills" for c in cmds))
+        self.assertTrue(all("{ext}" not in c["payload"]["task"] for c in cmds))  # expanded
 
-    def test_strengthens_inputs_byte_identical(self):
+    def test_gate_strengthening_reachable_and_expanded(self):
+        # was strengthens_for_gate / `strengthens --gate`
         r, _ = bundled_resolver()
-        for slot in ("blast-radius", "lessons.graph_anchor", "risk.fan_in"):
-            self.assertEqual(json.dumps(r.strengthens_inputs(slot)),
-                             json.dumps(ref_strengthens_inputs(r, slot)))
+        checks = r.decorations("gate:G2_SCOPE", mode="strengthen")
+        self.assertEqual([c["ext"] for c in checks], ["code-graph"])
+        self.assertTrue(all("{ext}" not in c["payload"]["check"] for c in checks))
+        self.assertEqual(r.decorations("gate:G_NOPE", mode="strengthen"), [])  # empty target
 
-    def test_resolve_slot_byte_identical(self):
+    def test_evidence_provision_reachable_via_arity_chokepoint(self):
+        # was strengthens_inputs / `strengthens --input`
         r, _ = bundled_resolver()
-        for slot in ("discovery-provider", "not-a-slot"):
-            self.assertEqual(json.dumps(r.resolve_slot(slot)),
-                             json.dumps(ref_resolve_slot(r, slot)))
+        recs, contested = r.resolve_evidence("blast-radius")
+        self.assertFalse(contested)
+        self.assertEqual([x["ext"] for x in recs], ["code-graph"])
+        self.assertTrue(all("{ext}" not in x["payload"]["command"] for x in recs))
 
-    def test_resolve_slot_commands_expanded(self):
-        r, _ = bundled_resolver()
-        res = r.resolve_slot("discovery-provider")
-        self.assertEqual(res["ext"], "skills-discover")
-        self.assertTrue(res["commands"])
-        self.assertTrue(all("{ext}" not in c["task"] for c in res["commands"]))
-
-    def test_contested_slot_still_resolves_none(self):
-        # Two extensions fill the same slot -> nobody (§4.3), unchanged by records.
+    def test_contested_slot_reads_empty(self):
+        # Two extensions fill the same slot -> nobody (§4.3). No filler is granted,
+        # so the composed fills list both but the slot resolves to no single owner.
         a = fake_ext("a", {"name": "a", "provides": ["p"]})
         z = fake_ext("z", {"name": "z", "provides": ["p"]})
-        slots, _ = ext.resolve_slots([a, z])
-        self.assertIsNone(ext.Resolver([a, z], {}, slots).resolve_slot("p"))
+        slots, contested = ext.resolve_slots([a, z])
+        self.assertEqual(sorted(s for s, _ in contested), ["p"])
+        self.assertNotIn("p", slots)  # granted to nobody
 
-    def test_v1_cli_delegation_still_works(self):
-        # The v1 CLI surfaces (resolve --slot, strengthens --gate/--input) unchanged.
-        for argv, needle in (
-            (["resolve", "--slot", "discovery-provider"], "skills-discover"),
-            (["strengthens", "--gate", "G2_SCOPE"], "code-graph"),
-            (["strengthens", "--input", "blast-radius"], "code-graph"),
-        ):
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = ext.main(argv)
-            self.assertEqual(rc, 0, argv)
-            self.assertIn(needle, out.getvalue(), argv)
+    def test_removed_cli_forms_are_gone(self):
+        # `resolve --slot` and the `strengthens` subcommand no longer exist.
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit):
+            ext.main(["strengthens", "--gate", "G2_SCOPE"])   # unknown subcommand
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit):
+            ext.main(["resolve", "--slot", "discovery-provider"])  # unknown option / bad kind
 
 
 # --------------------------------------------------------------------------- #

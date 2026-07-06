@@ -354,9 +354,9 @@ is generated, this is the rationale.
 - **The one idiom (shipped, CI-enforced):** every core task that touches
   extensions uses exactly one sentence shape — *"apply the enabled decorations
   for `<target>`: `python3 scripts/extensions.py decorations --target
-  <target>`"*. The v1 incantations (`resolve --slot`, `strengthens
-  --gate/--input`) are banned from core prose by `tests/test_sealed_core.py`
-  (they remain in `scripts/` as thin aliases). An exclusive slot whose consumer
+  <target>`"*. The v1 per-capability query subcommands it replaced were **removed**
+  in v2 (STORY-027, no alias) and `tests/test_sealed_core.py` fails if a removed
+  form reappears on any runtime surface (core, `ext/`, `docs/`). An exclusive slot whose consumer
   must *run* the provider's commands (e.g. `discovery-provider`) applies the
   slot decorations for the owner, then the owner's `add-command` decorations for
   the commands — still the one idiom, two targets.

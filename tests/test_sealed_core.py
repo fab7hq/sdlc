@@ -1,22 +1,26 @@
 """STORY-010 — sealed-core sweep: core surfaces name no bundled extension, and
 every strengthening/provider capability stays reachable via slot resolution.
 STORY-022 — the one-idiom sweep: core prose consults extensions through exactly
-one CLI shape (`decorations --target <kind>:<id>`); the v1 incantations
-(`resolve --slot`, `strengthens --gate`, `strengthens --input`) are banned from
-core prose so a legacy form can never creep back into a task file.
+one CLI shape (`decorations --target <kind>:<id>`); the v1 incantations were
+banned from core prose so a legacy form could never creep back into a task file.
+STORY-027 — straight to v2: those v1 CLI forms are REMOVED (no alias survives), so
+the ban widens from PROSE-only to EVERY runtime surface (core scripts, ext/,
+docs/) — the spellings can never reappear because they no longer exist to alias.
 
 Guards:
   * TestSealedCoreGrepInvariant (STORY-010 AC5) — a bundled extension can be
     renamed, replaced, or dropped without touching a core file. Any regression
     that re-hardcodes a member name (or the old find-skills binding tokens) into
     a core surface fails CI, not review.
-  * TestOneIdiomGuard (STORY-022 AC3) — the three v1 incantation strings are
-    banned from core PROSE surfaces (tasks/, SKILL.md, references/, checklists/).
-    scripts/ (the aliases' implementation), tests/, docs/, ext/, and generated/
-    state trees are exempt by design — the aliases keep working, only prose
-    converges. `run-checks --gate` is the strengthening RUNNER, not a banned
-    lookup, and survives (the ban strings carry their `resolve`/`strengthens`
-    subcommand, so `run-checks --gate` never matches).
+  * TestOneIdiomGuard (STORY-022 AC3 / STORY-027 AC3) — the three removed v1
+    incantation strings are banned from EVERY runtime surface: core files+dirs
+    (SKILL.md, README.md, install.sh, tasks/, references/, checklists/, config/,
+    scripts/, agents/, hooks/, evals/) PLUS ext/ and docs/. tests/ is exempt (this
+    file DEFINES the ban list) and generated adapter/state trees + CHANGELOG
+    (historical) are exempt like the sealed-core invariant. `run-checks --gate` is
+    the strengthening RUNNER, not a banned lookup, and survives (the ban strings
+    carry their `resolve`/`strengthens` subcommand, so `run-checks --gate` never
+    matches).
   * TestCapabilityWiringNoRegression (STORY-010 AC6 / STORY-022 AC5) — the real
     bundled manifests fill the slots core prose now asks for, expressed through
     the `decorations(...)` idiom, so the sweep changed wording, not behavior.
@@ -76,37 +80,36 @@ def _core_surface_paths():
 
 
 # --------------------------------------------------------------------------- #
-# STORY-022 one-idiom guard. Core PROSE consults extensions through exactly one
-# CLI shape; these v1 forms are banned from prose. Each string carries its
-# subcommand, so `run-checks --gate` (the strengthening runner, §6) is NOT
-# matched by `strengthens --gate`. Scanned prose surfaces are exactly the four
-# AC3 names below; scripts/ (where the aliases live), tests/, docs/, ext/, and
-# state trees are exempt by design.
+# STORY-022/027 one-idiom guard. These v1 CLI query forms were REMOVED in
+# STORY-027 (no alias survives), so they are banned from EVERY runtime surface —
+# not just prose. Each string carries its subcommand, so `run-checks --gate` (the
+# strengthening runner, §6) is NOT matched by `strengthens --gate`, and the
+# `strengthens:` manifest sugar key / `strengthens_for_gate` internal method
+# (no space+flag) never match. Scanned surfaces = the sealed-core set + ext/ +
+# docs/. tests/ is exempt (this file defines the ban list); generated adapter/
+# state trees + CHANGELOG (historical) are exempt like the sealed-core invariant.
 # --------------------------------------------------------------------------- #
 LEGACY_INCANTATIONS = ["resolve --slot", "strengthens --gate", "strengthens --input"]
-PROSE_FILES = ["SKILL.md"]
-PROSE_DIRS = ["tasks", "references", "checklists"]
+INCANTATION_EXTRA_DIRS = ["ext", "docs"]
 
 
-def _prose_surface_paths():
-    paths = []
-    for rel in PROSE_FILES:
-        p = os.path.join(ROOT, rel)
-        if os.path.isfile(p):
-            paths.append(p)
-    for d in PROSE_DIRS:
+def _incantation_surface_paths():
+    # The sealed-core runtime surface (core files + dirs) plus ext/ and docs/,
+    # since the removed spellings must not survive anywhere a run reads.
+    paths = list(_core_surface_paths())
+    for d in INCANTATION_EXTRA_DIRS:
         base = os.path.join(ROOT, d)
         for dirpath, _dirs, files in os.walk(base):
             for f in files:
-                if f.endswith(".md"):
+                if f.endswith(CORE_GLOB_EXT):
                     paths.append(os.path.join(dirpath, f))
     return paths
 
 
 class TestOneIdiomGuard(unittest.TestCase):
-    def test_no_legacy_incantation_in_core_prose(self):
-        surfaces = _prose_surface_paths()
-        self.assertTrue(surfaces, "prose surface discovery found no files")
+    def test_no_legacy_incantation_on_any_runtime_surface(self):
+        surfaces = _incantation_surface_paths()
+        self.assertTrue(surfaces, "incantation surface discovery found no files")
         offenders = []
         for path in surfaces:
             with open(path, encoding="utf-8") as fh:
@@ -117,8 +120,9 @@ class TestOneIdiomGuard(unittest.TestCase):
                             offenders.append(f"{rel}:{lineno}: uses {tok!r}: {line.strip()}")
         self.assertEqual(
             offenders, [],
-            "core prose uses a v1 incantation instead of the one idiom "
-            "(STORY-022 AC3 — `decorations --target <kind>:<id>`):\n" + "\n".join(offenders),
+            "a removed v1 query form reappeared on a runtime surface "
+            "(STORY-027 AC3 — the forms are gone; use `decorations --target "
+            "<kind>:<id>`):\n" + "\n".join(offenders),
         )
 
 

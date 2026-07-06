@@ -220,11 +220,27 @@ def _which(bin_name, env=None):
     return shutil.which(bin_name, path=env.get("PATH", ""))
 
 
+def _scoped_contributions(t):
+    """The decoration-target addresses a `requires_tools` entry scopes to (§3,
+    FOLLOWUP-EXT-10), or None when the entry is UNSCOPED (no `contributions` key,
+    or a malformed / empty one). A scoped entry degrades only those targets; an
+    unscoped entry degrades the whole extension. Malformed/empty scoping falls back
+    to unscoped — the conservative direction (degrade more, never mask a gap)."""
+    c = t.get("contributions")
+    if not isinstance(c, list):
+        return None
+    addrs = [a for a in c if isinstance(a, str) and a]
+    return addrs or None
+
+
 def missing_tools(ext, env=None):
     """The `requires_tools` entries of `ext` whose binary is absent from PATH —
-    each {bin, install_url, optional}. Offline (PATH lookup only). A malformed
-    `requires_tools` (not a list / a non-dict entry / no `bin`) contributes
-    nothing, so detection never crashes on a fat-fingered manifest."""
+    each {bin, install_url, optional[, contributions]}. Offline (PATH lookup
+    only). A malformed `requires_tools` (not a list / a non-dict entry / no `bin`)
+    contributes nothing, so detection never crashes on a fat-fingered manifest.
+    An entry carrying a valid `contributions` list is PER-CONTRIBUTION scoped (§3,
+    FOLLOWUP-EXT-10): the `contributions` key is echoed so `detect_degraded` can
+    dormant only those targets instead of the whole extension."""
     tools = (ext.get("manifest") or {}).get("requires_tools")
     if not isinstance(tools, list):
         return []
@@ -233,21 +249,34 @@ def missing_tools(ext, env=None):
         if not isinstance(t, dict) or not t.get("bin"):
             continue
         if _which(t["bin"], env) is None:
-            out.append({"bin": t["bin"], "install_url": t.get("install_url"),
-                        "optional": bool(t.get("optional"))})
+            entry = {"bin": t["bin"], "install_url": t.get("install_url"),
+                     "optional": bool(t.get("optional"))}
+            scoped = _scoped_contributions(t)
+            if scoped is not None:
+                entry["contributions"] = scoped
+            out.append(entry)
     return out
 
 
 def detect_degraded(enabled_exts, env=None):
-    """Annotate each enabled ext IN PLACE with `missing_tools` + `degraded`
-    (True iff any declared binary is absent) and return the set of degraded
-    names. Enabled-only: a disabled extension is not running, so not degraded."""
+    """Annotate each enabled ext IN PLACE with `missing_tools`, `degraded`, and
+    `degraded_targets`, and return the set of WHOLE-degraded names.
+
+    A missing UNSCOPED tool (no `contributions`) degrades the whole extension
+    (`degraded=True`) — the simple default. A missing SCOPED tool degrades ONLY
+    the decoration targets it names (`degraded_targets`), leaving the rest of the
+    extension healthy (§3/§7, FOLLOWUP-EXT-10). `optional` is still surfaced but
+    never changes the outcome. Enabled-only: a disabled extension is not running,
+    so not degraded."""
     degraded = set()
     for e in enabled_exts:
         miss = missing_tools(e, env)
         e["missing_tools"] = miss
-        e["degraded"] = bool(miss)
-        if miss:
+        whole = any("contributions" not in m for m in miss)   # any unscoped miss -> whole ext
+        e["degraded"] = whole
+        e["degraded_targets"] = sorted({t for m in miss if "contributions" in m
+                                        for t in m["contributions"]})
+        if whole:
             degraded.add(e["name"])
     return degraded
 
@@ -572,12 +601,16 @@ class Resolver:
         self._decorations, self._hooks, self._skipped = [], [], []
         for e in sorted(enabled_exts, key=lambda x: x["name"]):
             norm = normalize_manifest(e)
-            deg = e["name"] in self._degraded
+            deg_whole = e["name"] in self._degraded
+            # Per-contribution scoping (§3, FOLLOWUP-EXT-10): a scoped missing tool
+            # dormants only the targets it named; an unscoped one degrades the whole
+            # extension (deg_whole). Read from the ext annotation, so a Resolver over
+            # an un-annotated set stays whole-only — byte-identical to before.
+            deg_targets = set(e.get("degraded_targets") or [])
             for d in norm["decorations"]:
-                if deg and d["mode"] in _DORMANT_WHEN_DEGRADED:
-                    self._skipped.append(d)
-                else:
-                    self._decorations.append(d)
+                dormant = (d["mode"] in _DORMANT_WHEN_DEGRADED
+                           and (deg_whole or d["target"] in deg_targets))
+                (self._skipped if dormant else self._decorations).append(d)
             self._hooks.extend(norm["hooks"])
 
     def expand(self, ext, template):
@@ -667,17 +700,21 @@ class Resolver:
         return out
 
     # ------------------------------------------------------------------- #
-    # v1 queries — now THIN ALIASES over the normalized records (§5.6, AC3).
-    # Each reshapes `decorations(...)` back to its historical output so callers
-    # and the byte-identical parity tests (NFR-2) see no change.
+    # Internal resolution helpers over the normalized records (§5.6). These
+    # reshape `decorations(...)` into the per-capability views the resolver and
+    # its tests read; the v1 per-capability query CLI subcommands they once backed
+    # were removed in STORY-027 (straight to v2, no compat) — the public query
+    # surface is `decorations --target`.
     # ------------------------------------------------------------------- #
     def resolve_slot(self, slot):
         """The enabled extension filling capability slot `slot`, with the commands
-        it contributes — or None if the slot is empty or contested. Ownership from
-        the resolved slot map (contested -> nobody, §4.3); the command list is
-        composed from the normalized add-command records."""
+        it contributes — or None if the slot is empty, contested, or its fill is
+        dormant. Ownership from the resolved slot map (contested -> nobody, §4.3);
+        a live `fill` decoration is the single "usable" condition — it is routed to
+        `_skipped` when the owner is wholly degraded OR its slot-fill is
+        per-contribution degraded (§3/§7), so absence of a live fill covers both."""
         owner = self._slots.get(slot)
-        if not owner or owner in self._degraded:  # empty, or the owner is degraded -> dormant (§7)
+        if not owner or not self.decorations(f"slot:{slot}", mode="fill", ext=owner):
             return None
         cmds = [{"ext": r["ext"], "command": r["payload"]["command"],
                  "persona": r["payload"]["persona"], "task": r["payload"]["task"]}
@@ -1253,6 +1290,26 @@ def check_manifest(obj):
             problems.extend(check_risk_rules(d["target"], d["payload"]))
     for h in norm["hooks"]:
         problems.extend(check_hook_record(name, h))
+    # requires_tools[].contributions (§3, FOLLOWUP-EXT-10): a per-contribution
+    # scope must name a decoration target THIS manifest declares — a scope matching
+    # nothing would guard nothing (a silent typo). An UNSCOPED entry (no
+    # `contributions` key) is the simple default and is left alone.
+    declared = {d["target"] for d in norm["decorations"]}
+    rt = obj.get("requires_tools")
+    if isinstance(rt, list):
+        for i, t in enumerate(rt):
+            if not isinstance(t, dict) or "contributions" not in t:
+                continue
+            c = t.get("contributions")
+            if not (isinstance(c, list) and c and all(isinstance(x, str) and x for x in c)):
+                problems.append(f"requires_tools[{i}].contributions must be a non-empty list of "
+                                f"decoration target addresses (§3)")
+                continue
+            for addr in c:
+                if addr not in declared:
+                    problems.append(f"requires_tools[{i}].contributions: {addr!r} is not a decoration "
+                                    f"target this manifest declares — a scope that matches nothing "
+                                    f"guards nothing (§3); declared: {sorted(declared)}")
     return problems
 
 
@@ -1517,6 +1574,12 @@ def load(project_root=None, roots=None, persist=True, env=None):
               "degraded": sorted(degraded),
               "degraded_detail": {e["name"]: e["missing_tools"]
                                   for e in enabled if e.get("degraded")},
+              # Per-contribution degradation (§3, FOLLOWUP-EXT-10): the extension
+              # is otherwise healthy, only these targets are dormant.
+              "scope_degraded": {e["name"]: {"missing": e["missing_tools"],
+                                             "targets": e["degraded_targets"]}
+                                 for e in enabled
+                                 if e.get("degraded_targets") and not e.get("degraded")},
               "unknown_inputs": unknown_evidence_inputs(enabled)}
     if persist:  # index + telemetry are regenerated run state — refresh on every scan
         _emit_degraded_transitions(pr, degraded, enabled)
@@ -2857,14 +2920,9 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan", help="scan roots and report enabled/disabled with reasons")
     sub.add_parser("list", help="list enabled extensions")
-    rz = sub.add_parser("resolve", help="resolve a command, artifact type, or capability slot")
-    rz.add_argument("kind", nargs="?", choices=["command", "artifact-type"])
-    rz.add_argument("name", nargs="?")
-    rz.add_argument("--slot", help="resolve the enabled extension filling a capability slot")
-    st = sub.add_parser("strengthens",
-                        help="list enabled extensions' strengthening checks for a gate or input slot")
-    st.add_argument("--gate", help="gate id, e.g. G2_SCOPE")
-    st.add_argument("--input", dest="input_slot", help="evidence input slot, e.g. blast-radius")
+    rz = sub.add_parser("resolve", help="resolve a command or artifact type to its owning extension")
+    rz.add_argument("kind", choices=["command", "artifact-type"])
+    rz.add_argument("name")
     rc = sub.add_parser("run-checks",
                         help="RUN the enabled strengthening checks for a gate, fail-closed "
                              "(crash/timeout blocks; degraded skips-with-log)")
@@ -2965,23 +3023,19 @@ def main(argv=None):
             print(f"  extension '{name}' DEGRADED — missing tool(s): {miss}; its strengthening "
                   f"checks are skipped-with-log and its slots/evidence read empty (commands stay "
                   f"invocable) (§7)", file=sys.stderr)
+        for name, info in sorted(report.get("scope_degraded", {}).items()):
+            miss = ", ".join(
+                f"{m['bin']} (install: {m.get('install_url') or 'n/a'})"
+                for m in info["missing"])
+            print(f"  extension '{name}' partially degraded — missing tool(s): {miss}; only these "
+                  f"contributions are dormant (skipped-with-log): {', '.join(info['targets'])}; the "
+                  f"rest of the extension stays live (§3/§7)", file=sys.stderr)
         return 0
     if args.cmd == "list":
         for e in report["enabled"]:
             print(f"{e['name']}\t{e['root_kind']}\t{e['path']}")
         return 0
     if args.cmd == "resolve":
-        if args.slot:
-            r = resolver.resolve_slot(args.slot)
-            if r is None:
-                print(f"no enabled extension fills slot {args.slot!r} (empty or contested)",
-                      file=sys.stderr)
-                return 1
-            print(json.dumps(r))
-            return 0
-        if not args.kind or not args.name:
-            print("error: resolve needs '<kind> <name>' or --slot <slot>", file=sys.stderr)
-            return 2
         r = (resolver.resolve_command(args.name) if args.kind == "command"
              else resolver.resolve_artifact_type(args.name))
         if r is None:
@@ -2989,26 +3043,6 @@ def main(argv=None):
             return 1
         print(json.dumps(r))
         return 0
-    if args.cmd == "strengthens":
-        if args.gate:
-            print(json.dumps(resolver.strengthens_for_gate(args.gate)))
-            for r in resolver.skipped_decorations(f"gate:{args.gate}", mode="strengthen"):
-                print(f"  strengthening check for gate:{args.gate} from '{r['ext']}' SKIPPED — "
-                      f"extension degraded (required tool missing); gate keeps its core floor (§7)",
-                      file=sys.stderr)
-            return 0
-        if args.input_slot:
-            recs, contested = resolver.resolve_evidence(args.input_slot)
-            out = [{"ext": r["ext"], "input": args.input_slot,
-                    "command": r["payload"]["command"]} for r in recs]
-            print(json.dumps(out))  # [] when contested (granted to nobody)
-            if contested:
-                print(f"evidence slot '{args.input_slot}' contested — granted to nobody; "
-                      f"resolve in .fab7/sdlc/extensions.yaml evidence_grants:", file=sys.stderr)
-                return 1
-            return 0
-        print("error: strengthens needs --gate <G> or --input <slot>", file=sys.stderr)
-        return 2
     if args.cmd == "run-checks":
         subs = {}
         for kv in args.sub or []:
@@ -3078,9 +3112,9 @@ def main(argv=None):
         return 0
     if args.cmd == "decorations":
         # A single-arity evidence target is exclusive: route it through the arity
-        # chokepoint so `decorations --target evidence:blast-radius` honors the
-        # grant/contest exactly as `strengthens --input` does (§5.6, AC1). All
-        # other targets stay the raw composed view.
+        # chokepoint (resolve_evidence) so `decorations --target evidence:<slot>`
+        # honors the grant/contest — a contested slot reads empty and exits
+        # non-zero (§5.6). All other targets stay the raw composed view.
         contested_ev = False
         ev_slot = (args.target.split(":", 1)[1]
                    if args.target and args.target.startswith("evidence:") else None)
