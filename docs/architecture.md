@@ -251,8 +251,13 @@ what modes are added later:
    until a human writes the winner.
 5. **Failure polarity is declared per mode.** Evidence providers fail
    **open** (degrade to the dormant path + log); strengthening checks fail
-   **closed** (a crashing check blocks with its stderr as evidence — silence
-   must never look like a pass).
+   **closed**, and core — not an agent — enforces it via the strengthening
+   runner (`extensions.py run-checks --gate <G>`): a clean non-zero exit is a
+   real collision (blocked, the check's output captured as evidence), while a
+   crash, a missing binary, or a timeout is fail-closed (blocked, the reason
+   captured — *distinct* from a clean non-zero, so silence never looks like a
+   pass). A degraded extension's check is skipped-with-log (§7), never counted
+   pass or blocked.
 6. **Every mode maps to a minimum trust tier** (`docs/extensions.md` §7):
    T0 knowledge/checklist items · T1 commands/strengthen/provide/fill/
    register-type · T2 setup + hook subscriptions.
@@ -351,10 +356,13 @@ is generated, this is the rationale.
 - **Events:** `gate:evaluated` (post only — nothing hooks *into* an
   evaluation).
 - **Sockets:** `strengthen` (additive, monotone pass→blocked, fail-closed,
-  T1). Human-decision gates accept only evidence-adding decorations, never
-  outcome-resolving ones. Extensions cannot define new `G*` gates — an
-  extension that needs its own quality bar ships a namespaced *advisory*
-  record, not a gate.
+  T1), executed by the strengthening runner (`extensions.py run-checks`). On a
+  human-decision gate a `strengthen` decoration may add a *blocking pre-check*
+  (more evidence the human must clear before deciding); nothing an extension
+  contributes can *resolve* the human decision itself — that verdict stays a
+  recorded human act. Extensions cannot define new `G*` gates — an extension
+  that needs its own quality bar ships a namespaced *advisory* record, not a
+  gate.
 
 ### `checklist:*` — content gates
 - **Definition:** `checklists/*.md`, itemized.

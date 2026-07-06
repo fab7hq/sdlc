@@ -447,15 +447,21 @@ settings files again. Every hook run appends a telemetry line.
 
 `strengthens` entries attach extra deterministic checks to existing gates
 (`G2_SCOPE` blast-radius disjointness) or fill core's optional evidence slots
-(`blast-radius`, `lessons.graph_anchor` surfacing). gate-check consults enabled
-extensions' checks after core checks, in extension-name order; a strengthening
-check can turn pass → blocked, never blocked → pass, and a **crashing check
-blocks** (fail-closed — the algebra's polarity rule, `docs/architecture.md`
-§6) with its stderr recorded as evidence.
+(`blast-radius`, `lessons.graph_anchor` surfacing). gate-check runs enabled
+extensions' checks after core checks via the **strengthening runner**
+(`extensions.py run-checks --gate <G> --sub a=… --sub b=…`), in extension-name
+order, without a shell, every substitution shlex-quoted. Core — not an agent —
+applies the polarity: a strengthening check can turn pass → blocked, never
+blocked → pass; a clean non-zero exit is a real collision (blocked, its output
+kept as evidence); a **crashing, missing-binary, or timing-out check blocks**
+fail-closed (reason recorded — *distinct* from a clean non-zero, so silence
+never looks like a pass — the algebra's polarity rule, `docs/architecture.md`
+§6); a degraded extension's check is skipped-with-log (§7) and the gate keeps
+its core floor. Each executed check appends a telemetry event.
 Extensions cannot define new `G*` gates in v1 — an extension that needs its
-own quality bar ships a namespaced *advisory* record, not a gate. Human-
-decision gates accept no decoration that could resolve them — only ones that
-add evidence for the human.
+own quality bar ships a namespaced *advisory* record, not a gate. On a human-
+decision gate a `strengthen` decoration may add a blocking pre-check, but no
+decoration can resolve the decision itself — that stays a recorded human act.
 
 **Evidence slots** are the named inputs core declares and leaves dormant
 (`evidence:blast-radius`, `evidence:lessons.graph_anchor`). Adding a slot is a
@@ -489,6 +495,9 @@ python3 scripts/extensions.py decorations --target slot:discovery-provider
 python3 scripts/extensions.py resolve --slot discovery-provider
 python3 scripts/extensions.py strengthens --gate G2_SCOPE
 python3 scripts/extensions.py strengthens --input blast-radius
+
+# RUN a gate's strengthening checks fail-closed (§6 polarity), not just list them:
+python3 scripts/extensions.py run-checks --gate G2_SCOPE --sub a=<scopeA> --sub b=<scopeB>
 ```
 
 The converged idiom for core task prose is one sentence shape: *"apply the

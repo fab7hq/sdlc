@@ -499,6 +499,22 @@ def normalize_manifest(ext):
 # knowledge/artifacts/checklists are passive.
 _DORMANT_WHEN_DEGRADED = {"strengthen", "provide", "fill"}
 
+# The strengthening runner (STORY-016 / FR-8, docs/architecture.md §6 rule 5).
+# A hung check is as fail-closed as a crashing one — silence never looks like a
+# pass — so an unbounded check is killed after this many seconds and reported as
+# blocked/timeout. An operator override is authoritative and uncapped.
+_DEFAULT_CHECK_TIMEOUT = 120
+
+
+def _run_check_subprocess(argv, timeout):
+    """Execute one strengthening check as an argv list WITHOUT a shell: the
+    substituted values are already inert data (shlex-quoted then re-split), and a
+    shell would only re-open the injection surface FOLLOWUP-EXT-5 closes. Returns
+    (returncode, stdout, stderr). Propagates subprocess.TimeoutExpired on a hang
+    and OSError on a missing binary — the caller maps both to fail-closed."""
+    p = subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr
+
 
 class Resolver:
     def __init__(self, enabled_exts, aliases, slots=None,
@@ -683,6 +699,95 @@ class Resolver:
         recs, _ = self.resolve_evidence(slot)
         return [{"ext": r["ext"], "input": slot, "command": r["payload"]["command"]}
                 for r in recs]
+
+    # ------------------------------------------------------------------- #
+    # The strengthening runner (§5.6, docs/architecture.md §6 rule 5) — the
+    # mechanical form of "silence never looks like a pass". Core, not an agent,
+    # executes each enabled strengthening check for a gate with the DECIDED
+    # polarity: a clean non-zero exit is a real collision (blocked, its output
+    # captured as evidence); a crash, a missing binary, an unparseable command,
+    # or a timeout is fail-closed (blocked, the reason captured — DISTINCT from a
+    # clean non-zero). A degraded extension's check is skipped-with-log (§7):
+    # reported, never counted pass, never counted blocked. A strengthening check
+    # can only turn pass -> blocked, never blocked -> pass.
+    # ------------------------------------------------------------------- #
+    def run_strengthening(self, gate, subs=None, timeout=None, runner=None, emit=None):
+        """Run the enabled strengthening checks bound to `gate` and return a
+        per-check result list in extension-name order (§5.5). Each result:
+            {ext, gate, cmd, evidence, status, reason, detail, output}
+        with `status` in {pass, blocked, skipped} and `reason` the machine code
+        (ok / nonzero-exit / crash / timeout / degraded). `subs` maps the check
+        template's `{a}`/`{b}`/`{paths}` placeholders to values, each shlex-quoted
+        into inert data before substitution (closes FOLLOWUP-EXT-5). `runner(argv,
+        timeout) -> (rc, out, err)` is injectable (tests fake crash/timeout);
+        `emit(result)` records one best-effort telemetry event per executed
+        check. The aggregate verdict is the caller's: blocked iff any result is
+        blocked (skips never block)."""
+        subs = subs or {}
+        timeout = _DEFAULT_CHECK_TIMEOUT if timeout is None else timeout
+        run = runner or _run_check_subprocess
+        target = f"gate:{gate}"
+        results = []
+        # Live checks. self._decorations is already in extension-name order, and a
+        # degraded ext's strengthen records live in self._skipped, never here.
+        for r in self._decorations:
+            if r["target"] == target and r["mode"] == "strengthen":
+                results.append(self._exec_strengthen(r, gate, subs, timeout, run, emit))
+        # Degraded checks — skip-with-log (§7): the gap is surfaced, but the gate
+        # keeps its core floor. Never pass, never blocked.
+        for r in self._skipped:
+            if r["target"] == target and r["mode"] == "strengthen":
+                results.append({"ext": r["ext"], "gate": gate, "cmd": None,
+                                "evidence": r["payload"].get("evidence", ""),
+                                "status": "skipped", "reason": "degraded", "output": "",
+                                "detail": "extension degraded (required tool missing); "
+                                          "check cannot run — gate keeps its core floor (§7)"})
+        results.sort(key=lambda x: x["ext"])  # stable: same-ext order preserved
+        return results
+
+    def _exec_strengthen(self, rec, gate, subs, timeout, run, emit):
+        e = self._by_name.get(rec["ext"])
+        base = {"ext": rec["ext"], "gate": gate,
+                "evidence": rec["payload"].get("evidence", "")}
+        # Single-pass substitution with EVERY token shlex-quoted ({ext} + each
+        # sub) so a value with spaces or shell metacharacters is data, never
+        # syntax; unknown tokens stay literal. Mirrors _expand for setup commands.
+        tokens = {"ext": shlex.quote(e["path"] if e else rec["ext"])}
+        for k, v in subs.items():
+            tokens[k] = shlex.quote(str(v))
+        cmd = re.sub(r"\{([A-Za-z0-9_]+)\}",
+                     lambda m: tokens.get(m.group(1), m.group(0)),
+                     rec["payload"]["check"])
+        base["cmd"] = cmd
+        try:
+            argv = shlex.split(cmd)
+        except ValueError as exc:
+            return self._verdict(base, "blocked", "crash", f"unparseable check command: {exc}", emit)
+        if not argv:
+            return self._verdict(base, "blocked", "crash", "empty check command", emit)
+        try:
+            rc, out, err = run(argv, timeout)
+        except subprocess.TimeoutExpired:
+            return self._verdict(base, "blocked", "timeout",
+                                 f"check exceeded {timeout}s and was killed — fail-closed", emit)
+        except Exception as exc:  # noqa: BLE001 - missing binary / OSError etc. == fail-closed
+            return self._verdict(base, "blocked", "crash", f"check could not run: {exc}", emit)
+        if rc == 0:
+            return self._verdict(base, "pass", "ok", "", emit, output=(out or "")[:2000])
+        return self._verdict(base, "blocked", "nonzero-exit", f"check exited {rc}", emit,
+                             output=((err or out) or "")[:2000])
+
+    @staticmethod
+    def _verdict(base, status, reason, detail, emit, output=""):
+        result = {**base, "status": status, "reason": reason, "detail": detail, "output": output}
+        # Telemetry for EXECUTED checks only (a skip is not a run). Best-effort —
+        # a strengthening verdict never depends on whether its event was recorded.
+        if emit is not None and status in ("pass", "blocked"):
+            try:
+                emit(result)
+            except Exception:  # noqa: BLE001 - emission is never load-bearing (§7)
+                pass
+        return result
 
 
 # --------------------------------------------------------------------------- #
@@ -1151,6 +1256,25 @@ def _emit_degraded_transitions(project_root, degraded, enabled):
         return
 
 
+def _emit_check_event(project_root, result):
+    """Best-effort telemetry for one executed strengthening check (AC4). Records
+    a `validation` event (command + result), so the run is queryable without a
+    new event type. NEVER load-bearing — any failure (no log dir, absent events
+    module, invalid event) is swallowed; the check's verdict already stands."""
+    pr = os.path.abspath(project_root)
+    if not os.path.isdir(os.path.join(pr, ".fab7/sdlc")):
+        return
+    try:
+        import events as ev  # noqa: PLC0415 - lazy: telemetry is best-effort
+        ev.append({"event": "validation",
+                   "command": result.get("cmd") or "(no command)",
+                   "result": result["status"], "gate": result.get("gate"),
+                   "ext": result.get("ext"), "reason": result.get("reason")},
+                  path=_events_path(pr))
+    except Exception:  # noqa: BLE001 - a telemetry failure never blocks a run (§7)
+        return
+
+
 # --------------------------------------------------------------------------- #
 # Top-level: scan -> enable -> degraded -> aliases -> slots -> resolver
 # --------------------------------------------------------------------------- #
@@ -1371,6 +1495,17 @@ def main(argv=None):
                         help="list enabled extensions' strengthening checks for a gate or input slot")
     st.add_argument("--gate", help="gate id, e.g. G2_SCOPE")
     st.add_argument("--input", dest="input_slot", help="evidence input slot, e.g. blast-radius")
+    rc = sub.add_parser("run-checks",
+                        help="RUN the enabled strengthening checks for a gate, fail-closed "
+                             "(crash/timeout blocks; degraded skips-with-log)")
+    rc.add_argument("--gate", required=True, help="gate id, e.g. G2_SCOPE")
+    rc.add_argument("--sub", action="append", metavar="k=v",
+                    help="substitute a check placeholder, e.g. --sub a=<pathA> --sub b=<pathB> "
+                         "(value is shlex-quoted; repeatable)")
+    rc.add_argument("--timeout", type=float, metavar="SECS",
+                    help=f"per-check timeout in seconds (default {_DEFAULT_CHECK_TIMEOUT}); a hung "
+                         f"check is fail-closed")
+    rc.add_argument("--json", action="store_true")
     sub.add_parser("points", help="the socket registry: every core decoration point as one row"
                    ).add_argument("--json", action="store_true")
     dec = sub.add_parser("decorations",
@@ -1469,6 +1604,43 @@ def main(argv=None):
             return 0
         print("error: strengthens needs --gate <G> or --input <slot>", file=sys.stderr)
         return 2
+    if args.cmd == "run-checks":
+        subs = {}
+        for kv in args.sub or []:
+            if "=" not in kv:
+                # A malformed --sub is a typo, not a substitution; warn loudly so
+                # its unfilled {token} does not silently block the check (REV-018).
+                print(f"warning: ignoring --sub {kv!r} — expected k=v", file=sys.stderr)
+                continue
+            k, _, v = kv.partition("=")
+            subs[k] = v
+        pr = os.path.abspath(args.root or _find_project_root())
+        results = resolver.run_strengthening(
+            args.gate, subs=subs, timeout=args.timeout,
+            emit=lambda r: _emit_check_event(pr, r))
+        blocked = [r for r in results if r["status"] == "blocked"]
+        skipped = [r for r in results if r["status"] == "skipped"]
+        ran = [r for r in results if r["status"] in ("pass", "blocked")]
+        if args.json:
+            print(json.dumps(results, indent=2))
+        else:
+            print(f"gate {args.gate} — strengthening checks: {len(ran)} run, "
+                  f"{len(blocked)} blocked, {len(skipped)} skipped")
+            for r in results:
+                tag = {"pass": "pass   ", "blocked": "BLOCKED", "skipped": "skip   "}[r["status"]]
+                head = f"  [{tag}] {r['ext']}"
+                if r["status"] != "skipped":
+                    head += f" ({r['reason']})"
+                print(head)
+                if r.get("detail"):
+                    print(f"            {r['detail']}")
+                elif r["status"] == "pass" and r.get("evidence"):
+                    print(f"            {r['evidence']}")
+                if r["status"] == "blocked" and r.get("output"):
+                    print(f"            output: {r['output'].strip()[:400]}", file=sys.stderr)
+            if not results:
+                print("  (no enabled strengthening checks for this gate — core floor stands)")
+        return 1 if blocked else 0
     if args.cmd == "points":
         reg = points_registry()
         if args.json:
