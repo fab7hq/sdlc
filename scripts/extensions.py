@@ -14,6 +14,7 @@ are STORY-003; the gen overlay is STORY-004; the dispatcher is STORY-005.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1720,6 +1722,436 @@ def disable(name, project_root=None, roots=None):
 
 
 # --------------------------------------------------------------------------- #
+# Conformance suite (docs/extensions.md §12; STORY-024 / FR-14) — L0..L4 as ONE
+# entry point an author runs to learn how far an extension is from shippable, the
+# SAME bar CI enforces for the bundled set. Static levels (L0-L2) NEVER execute
+# extension code — the manifest + core's own socket registry go in, a verdict
+# comes out. L3/L4 EXECUTE extension code and are §7 trust-gated (bundled, or
+# explicit --force) and sandboxed (a temp scan root under a temp FAB7_SDLC_HOME +
+# temp project), never touching the live project or user state. conform REPORTS;
+# it never mutates the extension or real project state (outside its sandbox).
+# --------------------------------------------------------------------------- #
+# Core modules an extension's scripts/ must never import (§4.5 copy-with-skill:
+# an ext is standalone code; a core import couples it to internals that move).
+_CORE_MODULES = ("adaptation", "events", "extensions", "gen", "ledger_cas",
+                 "manage_hooks", "registry", "risk", "run_evals", "validate_artifacts")
+# The §12 package layout: the only entries a source-only ext folder carries.
+_CONFORM_ALLOWED_TOP = {"extension.yaml", "README.md", "skill", "tasks",
+                        "scripts", "config", "tests", "evals", ".gitignore"}
+# A bare relative `scripts/` self-reference (§4.5 rule 1) — `scripts/` NOT
+# preceded by a word char, `/`, or `}`, so `{ext}/scripts/` and `a/b/scripts/`
+# are fine, ` scripts/x.py` at a token boundary is flagged.
+_RE_BARE_SCRIPTS = re.compile(r"(?<![\w/}])scripts/")
+_RE_CORE_IMPORT = re.compile(r"^\s*(?:from|import)\s+(" + "|".join(_CORE_MODULES) + r")\b")
+# A write sink (open-for-write, mkdir, write/write_text/bytes, shutil copy/move).
+# `,\s*['"][wax]...['"]\s*\)` matches the write-mode arg of open() even when the
+# path expression carries nested parens (`open(join(dirname(__file__),'x'),'w')`).
+_RE_WRITE_SINK = re.compile(
+    r"os\.makedirs\s*\(|\.mkdir\s*\(|\.write_text\s*\(|\.write_bytes\s*\(|"
+    r"\.write\s*\(|shutil\.(?:copy|copytree|move)\b|"
+    r"\bopen\s*\([^)]*['\"][wax]|,\s*['\"][wax]b?\+?['\"]\s*\)")
+
+
+def _chk(name, ok, detail=""):
+    return {"name": name, "status": "pass" if ok else "fail", "detail": detail}
+
+
+def _skip(name, detail=""):
+    return {"name": name, "status": "skip", "detail": detail}
+
+
+def _level(level, title, checks, mandatory, ran=True):
+    if not ran:
+        status = "skip"
+    elif any(c["status"] == "fail" for c in checks):
+        status = "fail"
+    else:
+        status = "pass"
+    return {"level": level, "name": title, "checks": checks,
+            "mandatory": bool(mandatory), "status": status}
+
+
+def _iter_files(root, exts):
+    """Every file under `root` with a suffix in `exts` (a tuple, or None for all),
+    __pycache__ pruned, deterministic order."""
+    if not os.path.isdir(root):
+        return
+    for dp, dn, fn in os.walk(root):
+        dn[:] = sorted(d for d in dn if d != "__pycache__")
+        for f in sorted(fn):
+            if exts is None or f.endswith(exts):
+                yield os.path.join(dp, f)
+
+
+def _read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.readlines()
+    except (OSError, UnicodeError):
+        return []
+
+
+def _is_sha_pinned(source):
+    """A non-bundled `source` must pin to a git sha: `<ref>@<7-40 hex>` (§8)."""
+    if not isinstance(source, str) or "@" not in source:
+        return False
+    return bool(re.fullmatch(r"[0-9a-fA-F]{7,40}", source.rsplit("@", 1)[1].strip()))
+
+
+# --- L0 manifest (static) -------------------------------------------------- #
+def _conform_l0(ext):
+    checks = []
+    probs = ext.get("problems") or []
+    checks.append(_chk("manifest passes --type extension", not probs,
+                       "; ".join(probs[:4]) if probs else "valid"))
+    manifest = ext.get("manifest") or {}
+    rc = manifest.get("requires_core")
+    cv = core_version()
+    if rc:
+        ok = satisfies(cv, rc)
+        checks.append(_chk(f"requires_core {rc!r} satisfiable by core {cv}", ok,
+                           "" if ok else f"core {cv} does not satisfy {rc!r} (§8)"))
+    else:
+        checks.append(_chk("requires_core satisfiable", True,
+                           f"none declared — matches any core (current {cv}) (§8)"))
+    if ext["root_kind"] == "bundled":
+        checks.append(_skip("source sha-pinned",
+                            "bundled: version-locked to the skill release, no sha pin (§8)"))
+    else:
+        src = manifest.get("source")
+        checks.append(_chk("source sha-pinned (non-bundled)", _is_sha_pinned(src),
+                           f"source={src!r}; a non-bundled manifest must pin source to a "
+                           f"sha ('<ref>@<hex-sha>', §8)"))
+    return _level("L0", "manifest", checks, mandatory=True)
+
+
+# --- L1 hygiene (static) --------------------------------------------------- #
+def _conform_l1(ext):
+    root = ext["path"]
+    checks = []
+    bare = []
+    for sub in ("tasks", "skill"):
+        for f in _iter_files(os.path.join(root, sub), (".md",)):
+            for i, line in enumerate(_read_lines(f), 1):
+                if _RE_BARE_SCRIPTS.search(line):
+                    bare.append(f"{os.path.relpath(f, root)}:{i}")
+    checks.append(_chk("{ext} path lint (no bare relative scripts/ self-ref)", not bare,
+                       "; ".join(bare[:6]) if bare
+                       else "task/skill self-refs go through {ext}/ (§4.5 rule 1)"))
+    stray = []
+    if os.path.isdir(root):
+        for entry in sorted(os.listdir(root)):
+            if entry == "__pycache__" or entry.endswith(".pyc"):
+                continue
+            if entry not in _CONFORM_ALLOWED_TOP:
+                stray.append(entry)
+    for dp, _dn, _fn in os.walk(root):
+        if os.path.basename(dp) == ".fab7":
+            stray.append(os.path.relpath(dp, root))
+    checks.append(_chk("state-dir lint (only source tracked in ext folder)", not stray,
+                       ("unexpected: " + ", ".join(sorted(set(stray))[:6])) if stray
+                       else "only §12 source entries present (§4.5 rule 2)"))
+    selfw = []
+    for f in _iter_files(os.path.join(root, "scripts"), (".py",)):
+        for i, line in enumerate(_read_lines(f), 1):
+            if _RE_WRITE_SINK.search(line) and ("{ext}" in line or "__file__" in line):
+                selfw.append(f"{os.path.relpath(f, root)}:{i}")
+    checks.append(_chk("state-dir lint (no code writes into the ext folder)", not selfw,
+                       "; ".join(selfw[:6]) if selfw
+                       else "writes target state dirs, not {ext}/__file__ (§4.5 rule 2)"))
+    coreimp = []
+    for f in _iter_files(os.path.join(root, "scripts"), (".py",)):
+        for i, line in enumerate(_read_lines(f), 1):
+            m = _RE_CORE_IMPORT.match(line)
+            if m:
+                coreimp.append(f"{os.path.relpath(f, root)}:{i} imports {m.group(1)}")
+    checks.append(_chk("no core-module imports in scripts/", not coreimp,
+                       "; ".join(coreimp[:6]) if coreimp else "scripts/ import no core module"))
+    return _level("L1", "hygiene", checks, mandatory=True)
+
+
+# --- L2 algebra (static) --------------------------------------------------- #
+def _conform_l2(ext):
+    checks = []
+    manifest = ext.get("manifest") or {}
+    name = ext["name"]
+    tier = va._as_int(manifest.get("trust_tier"))
+    norm = normalize_manifest({"name": name, "manifest": manifest, "path": ext["path"]})
+    rows_by_addr = {r["address"]: r["modes"] for r in points_rows()}
+    skill_dir = str((manifest.get("contributes") or {}).get("skill") or "").rstrip("/")
+    core_blocks = core_template_blocks()
+    if not norm["decorations"] and not norm["hooks"]:
+        return _level("L2", "algebra",
+                      [_skip("decoration algebra", "manifest declares no decorations")],
+                      mandatory=True)
+    for d in norm["decorations"]:
+        probs = check_decoration(d["target"], d["mode"], tier, rows_by_addr)
+        if not probs and d["mode"] == "append-items":
+            probs = check_append_items(d["target"], d["payload"])
+        if not probs and d["mode"] == "register":
+            probs = check_templates(d["target"], d["payload"], name, skill_dir, core_blocks)
+        if not probs and d["mode"] == "contribute-rule":
+            probs = check_risk_rules(d["target"], d["payload"])
+        checks.append(_chk(f"{d['target']} / {d['mode']}", not probs,
+                           "; ".join(probs) if probs else "legal vs points registry"))
+    for h in norm["hooks"]:
+        probs = check_hook_record(name, h)
+        checks.append(_chk(f"hook on {h.get('on')!r} / {h.get('verb')}", not probs,
+                           "; ".join(probs) if probs else "legal §8 hook record"))
+    return _level("L2", "algebra", checks, mandatory=True)
+
+
+# --- L3 behavior (executes ext code; sandboxed) ---------------------------- #
+def _skill_headings(root):
+    out = []
+    for f in _iter_files(os.path.join(root, "skill"), (".md",)):
+        for line in _read_lines(f):
+            m = re.match(r"#{1,6}\s+(.+?)\s*$", line)
+            if m:
+                out.append(m.group(1).strip().lower())
+    return out
+
+
+def _dir_fingerprint(root):
+    """Sorted (relpath, sha1) of every file under `root`, transient bytecode
+    (__pycache__/*.pyc) excluded — so it detects any real write into the tree."""
+    out = []
+    for dp, dn, fn in os.walk(root):
+        dn[:] = [d for d in dn if d != "__pycache__"]
+        for f in sorted(fn):
+            if f.endswith(".pyc"):
+                continue
+            p = os.path.join(dp, f)
+            try:
+                with open(p, "rb") as fh:
+                    digest = hashlib.sha1(fh.read()).hexdigest()
+            except OSError:
+                digest = "?"
+            out.append((os.path.relpath(p, root), digest))
+    return sorted(out)
+
+
+def _state_file_set(state_dir):
+    if not os.path.isdir(state_dir):
+        return set()
+    return {os.path.relpath(os.path.join(dp, f), state_dir)
+            for dp, _dn, fn in os.walk(state_dir) for f in fn}
+
+
+def _run_own_tests(tests_dir):
+    try:
+        p = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", tests_dir, "-q"],
+            capture_output=True, text=True, cwd=SKILL_ROOT, timeout=300)
+        return p.returncode, (p.stdout + p.stderr)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, f"could not run tests: {exc}"
+
+
+def _sandbox_round_trip(ext):
+    """Enable then disable the extension inside a throwaway sandbox and confirm the
+    round-trip leaves no trace: the ext folder is byte-unchanged (read-only code,
+    §4.5 rule 2) and teardown reverses setup (its state dir returns to the
+    pre-enable file set). The ext is copied into a temp `bundled` scan root under a
+    temp FAB7_SDLC_HOME + temp project, so every setup/teardown write lands in the
+    sandbox — the live project and user state are never touched. Returns
+    (ok, detail); a sandbox failure is reported, never raised (the stop condition:
+    if global state cannot be isolated, surface it — never run teardown against
+    real user state)."""
+    name = ext["name"]
+    tmp = tempfile.mkdtemp(prefix="fab7-conform-")
+    saved_home = os.environ.get("FAB7_SDLC_HOME")
+    try:
+        home = os.path.join(tmp, "home")
+        proj = os.path.join(tmp, "proj")
+        bundled_root = os.path.join(tmp, "bundled")
+        ext_copy = os.path.join(bundled_root, name)
+        os.makedirs(os.path.join(proj, ".fab7/sdlc"))
+        os.makedirs(bundled_root)
+        shutil.copytree(ext["path"], ext_copy,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        # Isolate global state (trust store, user ext root, events) into the
+        # sandbox before any enable/disable runs.
+        os.environ["FAB7_SDLC_HOME"] = home
+        roots = [("bundled", bundled_root),
+                 ("user", os.path.join(home, "ext")),
+                 ("project", os.path.join(proj, ".fab7/sdlc", "ext"))]
+        state_dir = os.path.join(proj, ".fab7/sdlc", "x", name)
+        before_ext = _dir_fingerprint(ext_copy)
+        before_state = _state_file_set(state_dir)
+        _obj, results = enable(name, project_root=proj, decided_by="conform-sandbox", roots=roots)
+        setup_ok = all(r.get("returncode") in (0, None) for r in results)
+        disable(name, project_root=proj, roots=roots)
+        after_ext = _dir_fingerprint(ext_copy)
+        after_state = _state_file_set(state_dir)
+        problems = []
+        if not setup_ok:
+            problems.append("setup did not succeed in the sandbox")
+        if before_ext != after_ext:
+            problems.append("ext folder changed during enable/disable — not read-only (§4.5 rule 2)")
+        leaked = after_state - before_state
+        if leaked:
+            problems.append(f"teardown left state behind: {sorted(leaked)[:4]}")
+        if problems:
+            return False, "; ".join(problems)
+        return True, "ext folder byte-unchanged; teardown reversed setup"
+    except Exception as exc:  # noqa: BLE001 - a sandbox failure is a conformance failure, reported
+        return False, f"sandbox round-trip error: {exc}"
+    finally:
+        if saved_home is None:
+            os.environ.pop("FAB7_SDLC_HOME", None)
+        else:
+            os.environ["FAB7_SDLC_HOME"] = saved_home
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _conform_l3(ext):
+    root = ext["path"]
+    checks = []
+    heads = _skill_headings(root)
+    degraded_heads = [h for h in heads if "degrad" in h]
+    checks.append(_chk("skill/SKILL.md has a Degraded path section", bool(degraded_heads),
+                       "; ".join(degraded_heads) if degraded_heads
+                       else "no skill heading names a degraded/fallback path (§12)"))
+    rt_ok, rt_detail = _sandbox_round_trip(ext)
+    checks.append(_chk("enable->disable round-trip leaves no trace (sandboxed)", rt_ok, rt_detail))
+    tests_dir = os.path.join(root, "tests")
+    if os.path.isdir(tests_dir):
+        rc, out = _run_own_tests(tests_dir)
+        checks.append(_chk("extension's own tests green", rc == 0,
+                           "own test suite passed" if rc == 0 else out.strip()[-400:]))
+    else:
+        checks.append(_chk("extension's own tests green", False,
+                           "no tests/ dir — an extension carries its own tests (§10 q4)"))
+    return _level("L3", "behavior", checks, mandatory=True)
+
+
+# --- L4 evals (executes ext eval cases) ------------------------------------ #
+def _run_ext_evals(evals_dir):
+    """Run an extension's eval cases with the SAME machinery as core (run_evals'
+    static check runner) over `<ext>/evals/evals.json` + `<ext>/evals/golden/<id>/`
+    — builder's call, recorded: reuse the core harness so authors learn ONE eval
+    format and core owns ONE check implementation, rather than a per-ext harness.
+    Returns (ok, detail)."""
+    try:
+        import run_evals as re_mod  # scripts/ already on sys.path
+    except Exception as exc:  # noqa: BLE001
+        return False, f"eval harness unavailable: {exc}"
+    try:
+        with open(os.path.join(evals_dir, "evals.json"), encoding="utf-8") as fh:
+            cases = json.load(fh).get("evals") or []
+    except Exception as exc:  # noqa: BLE001
+        return False, f"could not read evals.json: {exc}"
+    runnable = [c for c in cases if c.get("checks")]
+    if not runnable:
+        return False, ("evals.json has no case with encoded `checks` — an eval is a "
+                       "regression, not prose (§12/§10.2)")
+    golden = os.path.join(evals_dir, "golden")
+    npass = nfail = 0
+    fails = []
+    for case in runnable:
+        cid = str(case.get("id"))
+        base = os.path.join(golden, cid)
+        if not os.path.isdir(base):
+            nfail += 1
+            fails.append(f"case {cid}: no golden tree under evals/golden/{cid}/")
+            continue
+        out_txt = None
+        cap = os.path.join(base, "output.txt")
+        if os.path.isfile(cap):
+            out_txt = "".join(_read_lines(cap))  # "" for an empty file, never a list
+        for ok, desc in re_mod.run_case(case, base, out_txt):
+            if ok is False:
+                nfail += 1
+                fails.append(f"case {cid}: {desc}")
+            elif ok is True:
+                npass += 1
+    ok = nfail == 0 and npass > 0
+    detail = (f"{npass} eval check(s) passed" if ok
+              else "; ".join(fails[:5]) or "no passing eval checks")
+    return ok, detail
+
+
+def _conform_l4(ext, mandatory):
+    evals_dir = os.path.join(ext["path"], "evals")
+    where = "mandatory for bundled" if mandatory else "informational"
+    if not os.path.isfile(os.path.join(evals_dir, "evals.json")):
+        return _level("L4", "evals",
+                      [_chk("extension eval cases present and passing", False,
+                            f"no evals/evals.json — L4 expects extension eval cases "
+                            f"({where}, §12)")],
+                      mandatory=mandatory)
+    ok, detail = _run_ext_evals(evals_dir)
+    return _level("L4", "evals",
+                  [_chk("extension eval cases present and passing", ok, detail)],
+                  mandatory=mandatory)
+
+
+# --- orchestrator ---------------------------------------------------------- #
+def _load_ext_record(path):
+    """Build an ext record from a not-yet-registered tree (`--path`), root_kind
+    'path' (untrusted unless --force)."""
+    p = os.path.abspath(path)
+    man = os.path.join(p, "extension.yaml")
+    if not os.path.isfile(man):
+        return {"name": os.path.basename(p), "root_kind": "path", "path": p,
+                "manifest": {}, "tier": None, "valid": False,
+                "problems": [f"no extension.yaml under {path}"]}
+    problems = va.validate_one(man, "extension")
+    try:
+        manifest = va.load_data(man) or {}
+    except Exception:  # noqa: BLE001
+        manifest = {}
+    if not isinstance(manifest, dict):
+        manifest = {}
+    return {"name": manifest.get("name") or os.path.basename(p), "root_kind": "path",
+            "path": p, "manifest": manifest, "tier": va._as_int(manifest.get("trust_tier")),
+            "valid": not problems, "problems": problems}
+
+
+def _conform_target(name=None, path=None, project_root=None, roots=None):
+    if path:
+        return _load_ext_record(path)
+    if not name:
+        return None
+    pr = os.path.abspath(project_root or _find_project_root())
+    for e in scan(roots or default_roots(pr)):
+        if e["name"] == name:
+            return e
+    return None
+
+
+def conform(name=None, path=None, project_root=None, roots=None, force=False):
+    """Run the L0-L4 conformance suite for one extension (§12, FR-14). Returns
+    {name, path, root_kind, trusted, forced, levels:[...], exit_code}. Static
+    levels (L0-L2) never execute extension code; L3/L4 execute it and run only for
+    a TRUSTED root (bundled) or with explicit --force (§7). exit_code is non-zero
+    iff a MANDATORY level fails — L0-L2 always mandatory; L3 mandatory when it runs;
+    L4 mandatory for the bundled root (brian 2026-07-07), informational elsewhere."""
+    ext = _conform_target(name, path, project_root, roots)
+    if ext is None:
+        return {"name": name, "error": f"extension not found: {name}",
+                "exit_code": 2, "levels": []}
+    trusted = ext["root_kind"] == "bundled"
+    run_exec = trusted or force
+    levels = [_conform_l0(ext), _conform_l1(ext), _conform_l2(ext)]
+    if run_exec:
+        levels.append(_conform_l3(ext))
+        levels.append(_conform_l4(ext, mandatory=(ext["root_kind"] == "bundled")))
+    else:
+        why = (f"untrusted {ext['root_kind']}-root extension — executing its code needs "
+               f"explicit --force (§7 trust ladder); ran L0-L2 only")
+        levels.append(_level("L3", "behavior", [_skip("behavior checks", why)],
+                             mandatory=False, ran=False))
+        levels.append(_level("L4", "evals", [_skip("eval cases", why)],
+                             mandatory=False, ran=False))
+    exit_code = 1 if any(lv["mandatory"] and lv["status"] == "fail" for lv in levels) else 0
+    return {"name": ext["name"], "path": ext["path"], "root_kind": ext["root_kind"],
+            "trusted": trusted, "forced": bool(force and not trusted),
+            "levels": levels, "exit_code": exit_code}
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def main(argv=None):
@@ -1765,6 +2197,13 @@ def main(argv=None):
     di.add_argument("name")
     stp = sub.add_parser("status", help="show status of one or all extensions")
     stp.add_argument("name", nargs="?")
+    cf = sub.add_parser("conform",
+                        help="run the L0-L4 conformance suite for one extension (§12)")
+    cf.add_argument("name", nargs="?", help="extension name (or use --path)")
+    cf.add_argument("--path", help="conform a not-yet-registered extension tree")
+    cf.add_argument("--force", action="store_true",
+                    help="run L3/L4 (EXECUTES ext code) for an untrusted root — §7 warning applies")
+    cf.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
     # Diagnostic CLI is read-only; materialization happens in the lifecycle
@@ -1995,6 +2434,35 @@ def main(argv=None):
                 state = "enabled" if e["enabled"] else "disabled"
             print(f"{e['name']}: {state} ({e['root_kind']}, tier {e['tier']}) — {e['reason']}")
         return 0
+    if args.cmd == "conform":
+        if not args.name and not args.path:
+            print("error: conform needs an extension <name> or --path <tree>", file=sys.stderr)
+            return 2
+        rep = conform(args.name, args.path, args.root, force=args.force)
+        if args.json:
+            print(json.dumps(rep, indent=2))
+            return rep["exit_code"]
+        if rep.get("error"):
+            print(f"error: {rep['error']}", file=sys.stderr)
+            return rep["exit_code"]
+        if rep.get("forced"):
+            print(f"WARNING: --force runs L3/L4 which EXECUTE {rep['name']}'s code; do this only "
+                  f"for an extension you trust (§7 trust ladder).", file=sys.stderr)
+        head = rep["name"] + f" ({rep['root_kind']}" + (", trusted" if rep["trusted"] else "") + ")"
+        print(f"# conformance — {head}")
+        for lv in rep["levels"]:
+            tag = {"pass": "PASS", "fail": "FAIL", "skip": "skip"}[lv["status"]]
+            mand = "" if lv["mandatory"] else " (informational)"
+            print(f"[{tag}] {lv['level']} {lv['name']}{mand}")
+            for c in lv["checks"]:
+                ctag = {"pass": "ok  ", "fail": "FAIL", "skip": "skip"}[c["status"]]
+                line = f"      [{ctag}] {c['name']}"
+                if c.get("detail"):
+                    line += f" — {c['detail']}"
+                print(line)
+        print("\nexit " + str(rep["exit_code"]) + " — "
+              + ("a mandatory level failed" if rep["exit_code"] else "all mandatory levels pass"))
+        return rep["exit_code"]
     return 2
 
 

@@ -779,8 +779,10 @@ v2 (the normalization, in order — each step is independently shippable):
 7. **Scout vocabulary unification** — skills-manifest `decorates:` values
    are component addresses (§5.4), validated against the points registry;
    vocabulary change only. ✅ (STORY-023)
-8. **Conformance suite + scaffold** — the §12 lints and templates;
-   `/fab7-sdlc:extend scaffold <name>` emits a pre-wired extension.
+8. **Conformance suite** — the §12 L0–L4 lints as one entry point
+   (`extensions.py conform`), wired into CI per bundled extension. ✅ (STORY-024)
+   Then the **scaffold** — `/fab7-sdlc:extend scaffold <name>` emits a pre-wired
+   extension (STORY-025) — and the bundled retrofit to full L0–L4 (STORY-026).
 
 Then the new reference extensions: **`plan-sync`** (first hook consumer, and
 the test of open question 6), then **`ui-mock`**.
@@ -809,13 +811,25 @@ ext/<name>/
 
 ### Conformance suite (shipped by core, run by every extension's CI)
 
+Shipped as **one entry point** (STORY-024): `extensions.py conform <name>`
+(or `--path <tree>` for a not-yet-registered folder; `--json` for machine
+output). It prints a per-level verdict and exits non-zero iff a **mandatory**
+level fails. Static levels (L0–L2) never execute extension code — the manifest
+and core's own points registry go in, a verdict comes out. L3/L4 **execute**
+extension code, so they are §7 trust-gated: they run for a trusted root
+(bundled) or with an explicit `--force` (with the §7 warning); on an untrusted
+project-root extension `conform` runs L0–L2 and says why. The behavior levels
+run in a **sandbox** — a temp scan root under a temp `FAB7_SDLC_HOME` and temp
+project — so the enable→disable round-trip never touches the live project or
+user state. `conform` reports; it never mutates the extension or real state.
+
 | Level | Checks |
 |---|---|
-| **L0 manifest** | `validate_artifacts.py --type extension` passes; `requires_core` satisfiable; sha-pinned source for non-bundled |
-| **L1 hygiene** | `{ext}` path lint (no bare relative self-references); state-dir lint (nothing written into the ext folder); no core-module imports |
-| **L2 algebra** | every decoration's target×mode exists in the points registry; declared `trust_tier` covers every mode used; no `<ext>:`-prefixed targets |
-| **L3 behavior** | skill/SKILL.md has a Degraded path section and a test exercises it; teardown reverses setup (enable→disable leaves no trace); own tests green |
-| **L4 evals** | extension eval cases pass (optional but expected for bundled) |
+| **L0 manifest** | `validate_artifacts.py --type extension` passes; `requires_core` satisfiable against core VERSION; sha-pinned source for non-bundled |
+| **L1 hygiene** (static) | `{ext}` path lint (no bare relative `scripts/` self-references); state-dir lint (only source tracked in the ext folder; no code writing into it); no core-module imports |
+| **L2 algebra** (static) | every decoration's target×mode exists in the points registry; declared `trust_tier` covers every mode used; no `<ext>:`-prefixed targets (reuses the `--type extension` registry check) |
+| **L3 behavior** (executes, trust-gated) | skill/SKILL.md has a Degraded path section; the sandboxed enable→disable round-trip leaves no trace (ext folder byte-unchanged, teardown reverses setup); own tests green |
+| **L4 evals** (executes) | extension eval cases present and passing (`<ext>/evals/`, run with core's eval harness). **Mandatory for the bundled root** (brian 2026-07-07); informational (expected) for third-party |
 
 ### Scaffold
 
