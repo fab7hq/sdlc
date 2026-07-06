@@ -1,0 +1,26 @@
+{
+  "//": "Extension eval cases for skills-discover (conform L4, FR-16). Run by the core run_evals static check runner over evals/golden/<id>/. output.txt is a REAL capture of find_skills.py, so a drift in the provider binding or the degraded contract fails the eval. Regenerate: golden/1 = `find_skills.py defaults`; golden/2 = search() with a failing provider CLI (search_cmd='false').",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "What marketplace does the discovery provider bind, and what quality bar gates a candidate before it is proposed?",
+      "expected_output": "Binds the find-skills marketplace (npx skills find, skills.sh leaderboard) with an owner allowlist and a quality bar (install_count_min / stars_min) — the pre-screen that makes a candidate eligible to be proposed.",
+      "checks": [
+        {"type": "output_matches", "pattern": "skills\\.sh"},
+        {"type": "output_matches", "pattern": "npx skills find"},
+        {"type": "output_matches", "pattern": "install_count_min"},
+        {"type": "output_matches", "pattern": "owner_allowlist"}
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "The provider CLI fails (degraded path). What does discovery return?",
+      "expected_output": "The degraded path surfaces the failure and returns an empty candidate set (kept: []) — never a silently fabricated candidate or a masked pass; discovery falls to inspection only.",
+      "checks": [
+        {"type": "output_matches", "pattern": "\"kept\": \\[\\]"},
+        {"type": "output_matches", "pattern": "error"},
+        {"type": "output_not_matches", "pattern": "\"source\""}
+      ]
+    }
+  ]
+}

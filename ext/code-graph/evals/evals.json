@@ -1,0 +1,25 @@
+{
+  "//": "Extension eval cases for code-graph (conform L4, FR-16). Run by the core run_evals static check runner over evals/golden/<id>/ — a case's output.txt is a REAL capture of graph.py, so a drift in the query contract fails the eval. Regenerate with: (cd evals/golden/<id> && python3 ../../../scripts/graph.py <cmd> ...) > output.txt",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Two write scopes share no directory but one edits a symbol the other imports (svc/verdict.py vs svc/gate.py). Do they collide at G2_SCOPE?",
+      "expected_output": "disjoint reports a COLLISION because the blast radius of svc/verdict.py reaches svc/gate.py — a symbol-level clash path-prefix disjointness cannot see.",
+      "checks": [
+        {"type": "output_matches", "pattern": "COLLISION"},
+        {"type": "output_matches", "pattern": "blast radius"},
+        {"type": "output_matches", "pattern": "gate\\.py"},
+        {"type": "output_not_matches", "pattern": "DISJOINT"}
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "How far does editing svc/verdict.py reach?",
+      "expected_output": "blast-radius fans out to the importer svc/gate.py as well as the edited file itself.",
+      "checks": [
+        {"type": "output_matches", "pattern": "svc/verdict\\.py"},
+        {"type": "output_matches", "pattern": "svc/gate\\.py"}
+      ]
+    }
+  ]
+}

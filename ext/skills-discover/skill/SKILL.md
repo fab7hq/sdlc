@@ -48,9 +48,13 @@ leaderboard URL, the CLI commands, the default source allowlist and quality-bar
 constants — live in `{ext}/config/find-skills.yaml`; env
 `FAB7_SDLC_EXT_SKILLS_DISCOVER_INSTALL_MIN` / `_STARS_MIN` override the bar.
 
-## Disabled path
+## Degraded path
 
-With the extension disabled, no discovery provider is bound: personas run as
-plain base skills and the run records that discovery was done **by inspection
-only** (the core-only degraded path). Nothing else changes — the gate, manifest,
-and attachment are core and always present.
+When `npx` is missing (`requires_tools`, optional) the extension is **degraded**
+(§7): the `discovery-provider` slot it fills reads empty and its slot-backed
+decorations go dormant, so `discover-skills` takes its documented fallback and
+records that discovery was done **by inspection only** — never a silent
+fabrication of candidates (`find_skills.py search` returns `kept: []` on a
+provider-CLI failure, never a masked pass). The same core-only floor applies when
+the extension is simply disabled. Either way nothing else changes — the gate,
+manifest, and attachment are core and always present.

@@ -31,6 +31,16 @@ core's; the canonical `code-graph:` forms above always work.)
 - **`blast-radius`.** `graph.py blast-radius <paths>` fills the dormant
   blast-radius evidence slot: how far a change reaches.
 
+## Degraded path
+
+When the external provider `codegraph` is missing (`requires_tools`, optional)
+the extension is **degraded** (§7): its `G2_SCOPE` blast-radius disjointness
+check is skipped-with-log (the gate keeps its core floor — path-prefix
+disjointness — never a silent pass) and the `blast-radius` evidence slot reads
+empty, so consumers take the documented fallback. Commands stay invocable and
+report the gap themselves; the built-in `scan` engine still answers
+`blast-radius`/`disjoint` locally, so the graph never silently disappears.
+
 ## Engine
 
 `{ext}/scripts/graph.py` runs the queries. The engine is chosen at enable

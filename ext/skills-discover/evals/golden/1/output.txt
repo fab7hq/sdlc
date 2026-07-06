@@ -1,0 +1,16 @@
+{
+  "install_cmd": "npx skills add",
+  "leaderboard_url": "https://skills.sh/",
+  "marketplace": "find-skills",
+  "owner_allowlist": [
+    "vercel-labs",
+    "anthropics",
+    "anthropic",
+    "microsoft"
+  ],
+  "quality_bar": {
+    "install_count_min": 1000,
+    "stars_min": 100
+  },
+  "search_cmd": "npx skills find"
+}

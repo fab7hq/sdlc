@@ -39,12 +39,12 @@ jobs:
             python3 scripts/validate_artifacts.py --type extension "$m"
           done
       - name: Conformance suite per bundled extension (L0-L4)
-        # NON-BLOCKING (builder's call, STORY-024 AC7): both bundled extensions
-        # currently pass L0-L2 but fail L3 (no titled "Degraded path" heading) and
-        # L4 (no evals/ dir). STORY-026 lands those headings + evals and FLIPS this
-        # step to blocking. Reported here so the RED levels are visible; the job
-        # stays green so CI on main is not broken by a known, scheduled gap.
-        continue-on-error: true
+        # BLOCKING (STORY-026 AC1): every bundled extension must pass conform
+        # L0-L4 — the same bar a third party faces. Both ship a titled "Degraded
+        # path" heading (L3) and evals/ (L4, mandatory-for-bundled per the L4
+        # ruling), so this is the acceptance test of the product itself. The
+        # STORY-024 continue-on-error staging flag is removed: a red level now
+        # fails CI.
         run: |
           set +e
           rc=0
@@ -54,7 +54,7 @@ jobs:
             echo "== conform $name =="
             python3 scripts/extensions.py conform "$name" || rc=1
           done
-          echo "conform aggregate exit: $rc (non-blocking until STORY-026 lands L3 headings + L4 evals)"
+          echo "conform aggregate exit: $rc"
           exit $rc
       - name: Static evals
         run: python3 scripts/run_evals.py --mode static

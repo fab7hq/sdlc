@@ -1,0 +1,1 @@
+COLLISION: scope A's blast radius reaches scope B: ['svc/gate.py']

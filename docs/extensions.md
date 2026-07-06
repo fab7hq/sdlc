@@ -699,6 +699,11 @@ developer template (§12):
 | Hooks | — | `artifact:written[type=code-graph:seams] → validate` |
 | Setup | — | questions + run/teardown (T2) |
 | Degraded path | inspection-only discovery | path-prefix scope floor, no fan-in evidence |
+| Conformance | passes `conform` L0–L4 in CI ✅ | passes `conform` L0–L4 in CI ✅ |
+
+Both poles now pass the full conformance suite (L0–L4, evals included) in CI —
+the same bar a third party faces (STORY-026). The devkit's acceptance test is
+the product itself: V2 changed wording, not behavior.
 
 What core keeps that looks graph-ish but isn't: the **project registry in
 global memory** (`~/.fab7/sdlc/registry.yaml`) — zero-dep memory infrastructure
@@ -799,7 +804,7 @@ ext/<name>/
   scripts/            # {ext}-addressed code; imports no core module
   config/             # provider defaults (env-overridable)
   tests/              # the extension's own tests + a conformance invocation
-  evals/              # optional eval cases
+  evals/              # eval cases (evals.json + golden/<id>/); mandatory for the bundled root (L4)
   README.md           # the human walkthrough (core README never carries it)
 ```
 
@@ -864,3 +869,21 @@ and a ui-mock-shaped provider (`ux_designer` commands + a namespaced template +
 artifacts under `x/<name>/`) — that pass conformance L0–L3 out of the box, the
 executable spec STORY-006 / STORY-007 start from. A shape gap found later is a
 failing fixture test here, not a scaffold rewrite there.
+
+### Retrofit ✅ (STORY-026)
+
+Both bundled reference extensions pass `conform` L0–L4 in CI — the flag
+`extensions.py conform` uses is now **blocking**, no longer staged. The retrofit
+was behavior-preserving (prose, layout, and new evals only; both extension test
+suites and the parity tests are unchanged): `code-graph` and `skills-discover`
+each gained a titled **Degraded path** section (L3) and an `evals/` directory
+(L4). The evals are real, hermetic captures of the extension's own behavior, not
+placeholders:
+
+- **code-graph** — `graph.py disjoint` reports a `COLLISION` between two write
+  scopes that share no directory but are linked by an imported symbol (the
+  blast-radius reasoning path-prefix disjointness cannot see), and `blast-radius`
+  fans out to the importer.
+- **skills-discover** — `find_skills.py defaults` binds the find-skills
+  marketplace with its quality bar, and the degraded path returns `kept: []`
+  when the provider CLI fails — never a silently fabricated candidate.

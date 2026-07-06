@@ -1,0 +1,6 @@
+{
+  "error": "search failed",
+  "kept": [],
+  "provider": "find-skills",
+  "rejected": []
+}
