@@ -189,9 +189,9 @@ Normalization map (today's key → decoration record):
 | `provides: [<slot>]` | `target: slot:<name>` · `mode: fill` |
 | `strengthens: {gate}` | `target: gate:<id>` · `mode: strengthen` |
 | `strengthens: {input}` | `target: evidence:<name>` · `mode: provide` |
-| `contributes.artifacts` | `target: artifact-types` · `mode: register-type` |
+| `contributes.artifacts` | `target: artifact:<ext>:<type>` · `mode: register-type` |
 | `contributes.checklists` | `target: checklist:<name>` · `mode: append-items` |
-| `contributes.skill` | `target: persona:*`/`phase:*` · `mode: add-knowledge` |
+| `contributes.skill` | `target: persona:*` · `mode: add-knowledge` |
 | `contributes.hooks` | hook records, verbatim |
 
 Every `target`+`mode` pair is checked against the points registry at manifest

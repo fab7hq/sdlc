@@ -682,6 +682,21 @@ def check_extension(obj, path=None):
         if isinstance(at, str) and name and not at.startswith(f"{name}:"):
             problems.append(f"contributes.artifacts[{i}].type must be '{name}:<type>' (§4.2)")
 
+    # Registry-checked decoration legality (STORY-013 / FR-3): every normalized
+    # decoration must address a real socket with an accepted mode at a declared
+    # tier, and every hook record must be well-shaped (§8). The registry knowledge
+    # lives in extensions.py (sealed core owns its own sockets); import it lazily
+    # so this module stays importable when extensions.py is absent — that module
+    # imports THIS one, so a top-level import here would be circular. A missing
+    # extensions module degrades to the field checks above (pre-STORY-013 floor);
+    # a bug inside the check is loud (not swallowed).
+    try:
+        import extensions as _ext  # noqa: E402 — scripts/ is on sys.path (script dir / caller)
+    except ImportError:
+        _ext = None
+    if _ext is not None:
+        problems.extend(_ext.check_manifest(obj))
+
     return problems
 
 

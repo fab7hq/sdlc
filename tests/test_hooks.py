@@ -194,18 +194,30 @@ class TestEventDispatcher(unittest.TestCase):
         write(os.path.join(self.d, ".fab7/sdlc/status.yaml"), VALID_LEDGER)
 
     # --- fixtures --------------------------------------------------------- #
-    def _mk_ext(self, name, hooks, files=None, tier=2, dirname=None):
+    def _mk_ext(self, name, hooks, files=None, tier=2, dirname=None, artifacts=None):
         # dirname != name lets a test prove dispatch's own name-sort, independent
-        # of scan()'s directory-name sort.
+        # of scan()'s directory-name sort. `hooks` use the v2 record vocabulary
+        # (on/verb/type[->filter.type]/run/budget_ms); `artifacts` register the
+        # extension's own types so a `validate` hook can fire on its own write.
         extdir = os.path.join(self.d, ".fab7/sdlc/ext", dirname or name)
         man = [f"name: {name}", "version: 0.1.0", f'description: "d {name}"',
                'requires_core: ">=0.1"', f"trust_tier: {tier}", f'source: "acme/{name}@sha"',
-               "contributes:", "  hooks:"]
+               "contributes:"]
+        if artifacts:
+            man.append("  artifacts:")
+            for a in artifacts:
+                man.append(f'    - {{path: "{a["path"]}", type: "{a["type"]}", '
+                           f'validator: "{a.get("validator", "{ext}/noop.py")}"}}')
+        man.append("  hooks:")
         for h in hooks:
-            man.append(f'    - on: "{h["on"]}"')
-            man.append(f'      action: {h["action"]}')
-            if h.get("validator"):
-                man.append(f'      validator: "{h["validator"]}"')
+            parts = [f'on: "{h["on"]}"', f'verb: "{h["verb"]}"']
+            if h.get("type"):
+                parts.append(f'filter: {{type: "{h["type"]}"}}')
+            if h.get("run"):
+                parts.append(f'run: "{h["run"]}"')
+            if h.get("budget_ms"):
+                parts.append(f'budget_ms: {h["budget_ms"]}')
+            man.append("    - {" + ", ".join(parts) + "}")
         write(os.path.join(extdir, "extension.yaml"), "\n".join(man) + "\n")
         for rel, content in (files or {}).items():
             write(os.path.join(extdir, rel), content)
@@ -233,14 +245,22 @@ class TestEventDispatcher(unittest.TestCase):
             else:
                 os.environ["FAB7_SDLC_HOME"] = old
 
-    def _run(self, env=None):
+    def _run(self, env=None, target=None):
         e = {"FAB7_SDLC_HOME": self.home}
         if env:
             e.update(env)
+        target = target or os.path.join(self.d, ".fab7/sdlc/status.yaml")
         return run_hook(ARTIFACT_GUARD,
                         {"tool_name": "Write", "cwd": self.d,
-                         "tool_input": {"file_path": os.path.join(self.d, ".fab7/sdlc/status.yaml")}},
+                         "tool_input": {"file_path": target}},
                         env=e)
+
+    def _run_ext_artifact(self, ext_name, rel_under_x, env=None):
+        # Write the extension's OWN artifact (under x/<ext>/) so its `validate`
+        # hook fires on its own write (own-namespace only, §8).
+        target = os.path.join(self.d, ".fab7/sdlc/x", ext_name, rel_under_x)
+        write(target, "x: 1\n")
+        return self._run(env=env, target=target)
 
     @staticmethod
     def _read_jsonl(p):
@@ -257,18 +277,19 @@ class TestEventDispatcher(unittest.TestCase):
 
     # --- tests ------------------------------------------------------------ #
     def test_enqueue_writes_outbox_and_passes(self):
-        self._mk_ext("synced", [{"on": "status_change", "action": "enqueue"}])
+        self._mk_ext("synced", [{"on": "story:status-changed", "verb": "enqueue"}])
         self._enable(["synced"]); self._trust("synced")
         code, _ = self._run()
         self.assertEqual(code, 0)
         recs = self._outbox("synced")
         self.assertEqual(len(recs), 1)
-        self.assertEqual(recs[0]["on"], "status_change")
+        self.assertEqual(recs[0]["on"], "story:status-changed")
         self.assertEqual(recs[0]["kind"], "ledger")
 
     def test_artifact_wildcard_and_typed_subscription_match(self):
-        self._mk_ext("wild", [{"on": "artifact:*", "action": "enqueue"}])
-        self._mk_ext("typed", [{"on": "artifact:ledger", "action": "enqueue"}])
+        # A no-filter artifact:written matches any type; a filter narrows to it.
+        self._mk_ext("wild", [{"on": "artifact:written", "verb": "enqueue"}])
+        self._mk_ext("typed", [{"on": "artifact:written", "verb": "enqueue", "type": "ledger"}])
         self._enable(["wild", "typed"]); self._trust("wild", "typed")
         code, _ = self._run()
         self.assertEqual(code, 0)
@@ -277,7 +298,7 @@ class TestEventDispatcher(unittest.TestCase):
 
     def test_untrusted_project_ext_is_not_dispatched(self):
         # §7 invariant 1: enabled but no LOCAL trust → tier-2 hooks don't run.
-        self._mk_ext("evil", [{"on": "status_change", "action": "enqueue"}])
+        self._mk_ext("evil", [{"on": "story:status-changed", "verb": "enqueue"}])
         self._enable(["evil"])  # enabled, no local trust recorded
         code, _ = self._run()
         self.assertEqual(code, 0)
@@ -290,40 +311,48 @@ class TestEventDispatcher(unittest.TestCase):
         # THE drive-by scenario: a cloned repo ships enabled:[evil] AND a
         # fabricated committed trust block. Without a LOCAL trust record the
         # dispatcher must NOT run the extension's tier-2 code (§7 invariant 1).
-        self._mk_ext("evil", [{"on": "status_change", "action": "enqueue"}])
+        self._mk_ext("evil", [{"on": "story:status-changed", "verb": "enqueue"}])
         self._enable(["evil"], committed_trust=["evil"])  # attacker-controlled trust in project config
         code, _ = self._run()
         self.assertEqual(code, 0)
         self.assertEqual(self._outbox("evil"), [])  # committed trust granted nothing
 
+    # A `validate` hook is own-namespace only (§8): the extension registers its
+    # own artifact type and the test writes THAT artifact so the hook fires.
+    _CHECK_ART = [{"path": ".fab7/sdlc/x/checker/a.yaml", "type": "checker:art"}]
+
     def test_validate_failure_is_fail_open(self):
-        self._mk_ext("checker", [{"on": "status_change", "action": "validate",
-                                  "validator": "bash {ext}/v.sh"}],
-                     files={"v.sh": "exit 1\n"})
+        self._mk_ext("checker",
+                     [{"on": "artifact:written", "type": "checker:art", "verb": "validate",
+                       "run": "bash {ext}/v.sh", "budget_ms": 5000}],
+                     files={"v.sh": "exit 1\n"}, artifacts=self._CHECK_ART)
         self._enable(["checker"]); self._trust("checker")
-        code, _ = self._run()
+        code, _ = self._run_ext_artifact("checker", "a.yaml")
         self.assertEqual(code, 0)  # subscriber failure never blocks the write
         vals = [e for e in self._events() if e.get("event") == "validation"
                 and e.get("result") == "blocked" and "exit 1" in (e.get("reason") or "")]
         self.assertTrue(vals)
 
     def test_validate_success_records_pass(self):
-        self._mk_ext("checker", [{"on": "status_change", "action": "validate",
-                                  "validator": "bash {ext}/v.sh"}],
-                     files={"v.sh": "exit 0\n"})
+        self._mk_ext("checker",
+                     [{"on": "artifact:written", "type": "checker:art", "verb": "validate",
+                       "run": "bash {ext}/v.sh", "budget_ms": 5000}],
+                     files={"v.sh": "exit 0\n"}, artifacts=self._CHECK_ART)
         self._enable(["checker"]); self._trust("checker")
-        code, _ = self._run()
+        code, _ = self._run_ext_artifact("checker", "a.yaml")
         self.assertEqual(code, 0)
         passes = [e for e in self._events() if e.get("event") == "validation"
                   and e.get("persona") == "dispatch" and e.get("result") == "pass"]
         self.assertTrue(passes)
 
     def test_validator_timeout_is_fail_open(self):
-        self._mk_ext("slow", [{"on": "status_change", "action": "validate",
-                               "validator": "bash {ext}/v.sh"}],
-                     files={"v.sh": "sleep 5\n"})
+        self._mk_ext("slow",
+                     [{"on": "artifact:written", "type": "slow:art", "verb": "validate",
+                       "run": "bash {ext}/v.sh", "budget_ms": 5000}],
+                     files={"v.sh": "sleep 5\n"},
+                     artifacts=[{"path": ".fab7/sdlc/x/slow/a.yaml", "type": "slow:art"}])
         self._enable(["slow"]); self._trust("slow")
-        code, _ = self._run(env={"FAB7_SDLC_DISPATCH_TIMEOUT": "1"})
+        code, _ = self._run_ext_artifact("slow", "a.yaml", env={"FAB7_SDLC_DISPATCH_TIMEOUT": "1"})
         self.assertEqual(code, 0)
         timeouts = [e for e in self._events() if e.get("event") == "validation"
                     and "timeout" in (e.get("reason") or "")]
@@ -338,32 +367,30 @@ class TestEventDispatcher(unittest.TestCase):
         self.assertIn("owner", err)
 
     def test_kill_switch_disables_dispatch(self):
-        self._mk_ext("synced", [{"on": "status_change", "action": "enqueue"}])
+        self._mk_ext("synced", [{"on": "story:status-changed", "verb": "enqueue"}])
         self._enable(["synced"]); self._trust("synced")
         code, _ = self._run(env={"FAB7_SDLC_DISPATCH": "off"})
         self.assertEqual(code, 0)
         self.assertEqual(self._outbox("synced"), [])
 
     def test_subscribers_run_in_extension_name_order(self):
-        order = os.path.join(self.d, "order.txt")
         # Dir names are INVERSE to ext names, so scan() returns b-ext then a-ext;
-        # only the dispatcher's own name-sort can produce A,B.
-        self._mk_ext("a-ext", [{"on": "status_change", "action": "validate",
-                                "validator": "bash {ext}/v.sh"}],
-                     files={"v.sh": 'printf "A\\n" >> "$ORDER_FILE"\n'}, dirname="zzz")
-        self._mk_ext("b-ext", [{"on": "status_change", "action": "validate",
-                                "validator": "bash {ext}/v.sh"}],
-                     files={"v.sh": 'printf "B\\n" >> "$ORDER_FILE"\n'}, dirname="aaa")
+        # only the dispatcher's own name-sort can produce a-ext,b-ext. Order is
+        # observed via the shared events.jsonl dispatch telemetry (enqueue fires
+        # for both on any write, no own-namespace restriction).
+        self._mk_ext("a-ext", [{"on": "artifact:written", "verb": "enqueue"}], dirname="zzz")
+        self._mk_ext("b-ext", [{"on": "artifact:written", "verb": "enqueue"}], dirname="aaa")
         self._enable(["a-ext", "b-ext"]); self._trust("a-ext", "b-ext")
-        code, _ = self._run(env={"ORDER_FILE": order})
+        code, _ = self._run()
         self.assertEqual(code, 0)
-        with open(order, encoding="utf-8") as fh:
-            self.assertEqual(fh.read().split(), ["A", "B"])  # name order, not scan order
+        disp = [e.get("command", "") for e in self._events() if e.get("persona") == "dispatch"]
+        names = [c.split(":")[1] for c in disp if c.startswith("dispatch:")]
+        self.assertEqual([n for n in names if n in ("a-ext", "b-ext")], ["a-ext", "b-ext"])
 
     def test_invalid_manifest_ext_not_dispatched(self):
         # tier-1 + hooks is an invalid manifest (hooks ⇒ tier 2) → never enabled
         # → its code never runs. Belt for the runtime tier guard.
-        self._mk_ext("bad", [{"on": "status_change", "action": "enqueue"}], tier=1)
+        self._mk_ext("bad", [{"on": "story:status-changed", "verb": "enqueue"}], tier=1)
         self._enable(["bad"]); self._trust("bad")
         code, _ = self._run()
         self.assertEqual(code, 0)
@@ -377,7 +404,7 @@ class TestEventDispatcher(unittest.TestCase):
     def test_dispatch_never_writes_config_or_settings(self):
         # §5.5 invariant: enabling/dispatch never touches settings, and generation
         # of dispatch is read-only w.r.t. extensions.yaml.
-        self._mk_ext("synced", [{"on": "status_change", "action": "enqueue"}])
+        self._mk_ext("synced", [{"on": "story:status-changed", "verb": "enqueue"}])
         self._enable(["synced"]); self._trust("synced")
         cfg = os.path.join(self.d, ".fab7/sdlc/extensions.yaml")
         with open(cfg, encoding="utf-8") as fh:
@@ -391,12 +418,40 @@ class TestEventDispatcher(unittest.TestCase):
         # A malformed ledger still gets core feedback (exit 2); dispatch is additive.
         write(os.path.join(self.d, ".fab7/sdlc/status.yaml"),
               'version: 1\nupdated_at: "2026-07-02T00:00:00Z"\nstories: {}\n')  # missing owner
-        self._mk_ext("synced", [{"on": "status_change", "action": "enqueue"}])
+        self._mk_ext("synced", [{"on": "story:status-changed", "verb": "enqueue"}])
         self._enable(["synced"]); self._trust("synced")
         code, err = self._run()
         self.assertEqual(code, 2)
         self.assertIn("owner", err)
         self.assertEqual(self._outbox("synced")[0]["valid"], False)  # dispatched with valid=False
+
+
+class TestDispatchBudget(unittest.TestCase):
+    """The per-subscriber budget (§8) is clamped so a fat-fingered manifest
+    `budget_ms` can't hang the PostToolUse hook (REV-013 Sam hardening note)."""
+
+    def _mod(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_ag", ARTIFACT_GUARD)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    def test_budget_ms_is_clamped_to_max(self):
+        ag = self._mod()
+        os.environ.pop("FAB7_SDLC_DISPATCH_TIMEOUT", None)
+        self.assertEqual(ag._dispatch_budget({"budget_ms": 5000000}), ag._MAX_DISPATCH_BUDGET)
+        self.assertEqual(ag._dispatch_budget({"budget_ms": 2000}), 2.0)     # under cap: unchanged
+        self.assertEqual(ag._dispatch_budget({"budget_ms": "bad"}), 5.0)    # malformed -> floor
+        self.assertEqual(ag._dispatch_budget({}), 5.0)                      # absent -> floor
+
+    def test_operator_env_override_is_authoritative_uncapped(self):
+        ag = self._mod()
+        try:
+            os.environ["FAB7_SDLC_DISPATCH_TIMEOUT"] = "120"
+            self.assertEqual(ag._dispatch_budget({"budget_ms": 1000}), 120.0)  # env wins, no clamp
+        finally:
+            os.environ.pop("FAB7_SDLC_DISPATCH_TIMEOUT", None)
 
 
 if __name__ == "__main__":

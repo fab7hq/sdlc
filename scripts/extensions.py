@@ -287,6 +287,19 @@ def resolve_slots(enabled_exts):
 #   contributes.skill     -> persona:*          / add-knowledge
 #   contributes.hooks     -> hook records, verbatim
 # --------------------------------------------------------------------------- #
+def _hook_on(h):
+    """A hook subscription's `on` value, tolerating the PyYAML (YAML 1.1) quirk
+    that parses the bare key `on:` as the boolean True; the stdlib mini-parser
+    keys it under "on". Mirror of hooks/artifact_guard._sub_on so normalization
+    (and thus validation) sees the same event the dispatcher does — without it,
+    hook records silently vanish whenever PyYAML is installed."""
+    if "on" in h:
+        return h.get("on")
+    if True in h:
+        return h.get(True)
+    return None
+
+
 def normalize_manifest(ext):
     """Compile one extension's manifest sugar keys into internal decoration/hook
     records (§3.1). Returns {"decorations": [...], "hooks": [...]}."""
@@ -339,10 +352,14 @@ def normalize_manifest(ext):
     skill = contributes.get("skill")
     if isinstance(skill, str) and skill:
         deco("persona:*", "add-knowledge", {"skill": f"{{ext}}/{skill}"})
-    # contributes.hooks -> hook records, verbatim (instance plane, §5.5)
+    # contributes.hooks -> hook records, verbatim (instance plane, §5.5). `on` is
+    # resolved through _hook_on so the PyYAML `on:`->True quirk never hides a hook.
     for h in contributes.get("hooks") or []:
-        if isinstance(h, dict) and h.get("on"):
-            hooks.append({"ext": name, "on": h["on"], "filter": h.get("filter") or {},
+        if not isinstance(h, dict):
+            continue
+        on = _hook_on(h)
+        if on:
+            hooks.append({"ext": name, "on": on, "filter": h.get("filter") or {},
                           "verb": h.get("verb"), "run": h.get("run"),
                           "budget_ms": h.get("budget_ms")})
     return {"decorations": decos, "hooks": hooks}
@@ -605,6 +622,147 @@ def points_rows():
 def points_registry():
     """The socket registry with its schema version (registry-as-API, NFR-7)."""
     return {"schema_version": POINTS_SCHEMA_VERSION, "sockets": points_rows()}
+
+
+# --------------------------------------------------------------------------- #
+# Registry-checked manifest validation (docs/extensions.md §3.1/§7, architecture
+# §6/§7/§8; STORY-013 / FR-3) — every NORMALIZED decoration must address a real
+# socket (`extensions.py points`) with a mode that socket accepts, at a trust tier
+# the manifest declares; hook records must carry a legal §8 shape. Static + offline:
+# the manifest + core's own socket registry go in, a verdict comes out — extension
+# code is NEVER executed and no scan state is read. `validate_artifacts.py --type
+# extension` calls check_manifest() so an illegal decoration fails AT ENABLE TIME
+# (scan -> validate_one -> invalid -> enable() refuses; §6 lifecycle), not mid-run
+# in someone's project. This is where the sealed-core knowledge lives; the
+# validator just wires it in. The check runs at the RECORD level, so it is correct
+# for both today's sugar keys and the raw decoration-record authoring path (§3.1).
+# --------------------------------------------------------------------------- #
+
+# Per-MODE minimum trust tier (§7 table). The tier is a property of the MODE, not
+# the socket — a persona row is "1 / 0" because add-command needs T1 while
+# add-knowledge needs only T0 — so the authoritative source is this per-mode map,
+# not a socket row's `min_tier`.
+MODE_MIN_TIER = {
+    "add-knowledge": 0, "append-items": 0,
+    "add-command": 1, "strengthen": 1, "provide": 1, "fill": 1,
+    "register-type": 1, "contribute-rule": 1,
+}
+
+# Core component kinds that carry decoration sockets (§7 catalog). A decoration
+# target whose kind is none of these is either an unknown kind or an `<ext>:`
+# cross-decoration — rejected, because no extension decorates another (§7
+# `extension:*`: "a decoration target with an `<ext>:` prefix is rejected").
+_DECORABLE_KINDS = {"persona", "gate", "checklist", "slot", "evidence", "artifact", "config"}
+
+# Lifecycle events a hook may subscribe to (architecture §8, closed set) and the
+# closed hook-verb set. `validate`/`enqueue` are executable today; `annotate`/
+# `propose` are accepted as reserved (their dispatch is V2-M2). These are the
+# single source of truth for both manifest validation here and the dispatcher.
+HOOK_EVENTS = {
+    "phase:entered", "phase:exited", "gate:evaluated", "artifact:written",
+    "packet:built", "result:returned", "story:status-changed",
+    "scan:completed", "extension:enabled", "extension:disabled",
+}
+HOOK_VERBS = {"validate", "enqueue", "annotate", "propose"}
+
+
+def _accepted_modes(target, rows_by_addr):
+    """(known, accepted_modes) for a decoration target against the socket rows.
+    Wildcard resolution: `persona:*` (skill add-knowledge) -> the persona kind's
+    modes; `artifact:<ext>:<type>` -> the `artifact:*` singleton socket. A concrete
+    address must appear verbatim in the registry. known=False => not a socket."""
+    if target == "persona:*":
+        return True, _KIND_SOCKETS["persona"]["modes"]
+    if target.startswith("artifact:"):
+        return True, _SINGLETON_SOCKETS["artifact:*"]["modes"]
+    if target in rows_by_addr:
+        return True, rows_by_addr[target]
+    return False, []
+
+
+def check_decoration(target, mode, tier, rows_by_addr):
+    """Registry-check one decoration record; returns a list of problem strings
+    (empty = legal). Covers AC1 (target×mode legality), AC2 (per-mode trust tier),
+    AC3 (no `<ext>:` cross-decoration). `tier` is the manifest's trust_tier as int
+    (or None). Every message names the target, the mode, and the violated rule."""
+    kind = target.split(":", 1)[0] if ":" in target else target
+    # AC3: a target whose kind is not a decorable core component — an `<ext>:`
+    # cross-decoration or an unknown kind — is rejected outright.
+    if kind not in _DECORABLE_KINDS:
+        return [f"decoration target {target!r} (mode {mode!r}): kind {kind!r} is not a decorable "
+                f"core component — a target with an '<ext>:' prefix is rejected; no extension "
+                f"decorates another (§7 extension:*)"]
+    known, modes = _accepted_modes(target, rows_by_addr)
+    if not known:  # AC1: unknown target
+        return [f"decoration target {target!r} (mode {mode!r}) is not a known socket in the points "
+                f"registry (see `extensions.py points`) (§3.1)"]
+    if mode not in modes:  # AC1: mode the socket does not accept
+        return [f"target {target} does not accept mode {mode!r} (accepts: "
+                f"{', '.join(modes) or 'none'}) (§3.1/§7)"]
+    min_tier = MODE_MIN_TIER.get(mode)  # AC2: per-mode trust tier
+    if min_tier is not None and (tier is None or tier < min_tier):
+        return [f"mode {mode!r} on {target} requires trust_tier >= {min_tier}; manifest declares "
+                f"{tier if tier is not None else 'none'} (§7)"]
+    return []
+
+
+def check_hook_record(name, h):
+    """Registry-check one hook subscription (AC4); returns a list of problem
+    strings. `h` is a normalized hook record {ext, on, filter, verb, run,
+    budget_ms}. Rules (architecture §8): `on` is a known event kind; `verb` is in
+    the closed set; `filter` (if present) is a mapping; the executable verbs carry
+    a positive-int `budget_ms` and a `run` command; `validate` — the one blocking
+    verb — may run only on the extension's OWN artifact types (`<name>:<type>`)."""
+    problems = []
+    on, verb, run = h.get("on"), h.get("verb"), h.get("run")
+    label = f"hook on {on!r}"
+    if on not in HOOK_EVENTS:
+        problems.append(f"{label}: unknown event kind — known: {', '.join(sorted(HOOK_EVENTS))} (§8)")
+    if verb not in HOOK_VERBS:
+        problems.append(f"{label}: verb {verb!r} is not in the closed set "
+                        f"{sorted(HOOK_VERBS)} (§8)")
+    filt = h.get("filter")
+    if filt not in (None, {}) and not isinstance(filt, dict):
+        problems.append(f"{label}: `filter` must be a mapping (§3.1)")
+    # A `budget_ms`, if present, must be a positive int (dispatch is time-bounded).
+    b_raw = h.get("budget_ms")
+    b = va._as_int(b_raw)
+    if b_raw is not None and (b is None or b <= 0):
+        problems.append(f"{label}: `budget_ms` must be a positive integer (§8)")
+    # `validate` is the one blocking verb (§8): it runs an external command
+    # (`run`) time-bounded by `budget_ms`, only on the extension's OWN artifact
+    # types (`<name>:<type>`). `enqueue` is a fast internal outbox append — no
+    # `run`, no external budget required.
+    if verb == "validate":
+        if not (isinstance(run, str) and run.strip()):
+            problems.append(f"{label}: verb 'validate' requires a `run` validator command (§8)")
+        if b_raw is None or b is None or b <= 0:
+            problems.append(f"{label}: verb 'validate' requires a positive-integer `budget_ms` "
+                            f"(the subscriber's wall-clock budget, §8)")
+        ftype = filt.get("type") if isinstance(filt, dict) else None
+        if not (isinstance(ftype, str) and ftype.startswith(f"{name}:")):
+            problems.append(f"{label}: verb 'validate' may run only on the extension's OWN artifact "
+                            f"types — require filter.type '{name}:<type>' (§8)")
+    return problems
+
+
+def check_manifest(obj):
+    """Registry-check a whole extension manifest's normalized decorations + hook
+    records (FR-3). Returns a list of problem strings (empty = every decoration is
+    legal). Pure function of the manifest + core's socket registry — offline and
+    deterministic, so it is safe to run inside the PostToolUse validator."""
+    if not isinstance(obj, dict):
+        return []
+    name = obj.get("name") or "?"
+    tier = va._as_int(obj.get("trust_tier"))
+    norm = normalize_manifest({"name": name, "manifest": obj, "path": ""})
+    rows_by_addr = {r["address"]: r["modes"] for r in points_rows()}
+    problems = []
+    for d in norm["decorations"]:
+        problems.extend(check_decoration(d["target"], d["mode"], tier, rows_by_addr))
+    for h in norm["hooks"]:
+        problems.extend(check_hook_record(name, h))
+    return problems
 
 
 # --------------------------------------------------------------------------- #

@@ -8,12 +8,13 @@ check. Also appends a `gate`-type telemetry event recording the validation, the
 harness-guaranteed floor under the model-emitted events.
 
 This hook also doubles as the **single core event dispatcher** (docs/extensions.md
-§5.5): after its own validation it fans the write out to enabled extensions'
-declarative `contributes.hooks` subscriptions. The dispatch is ordered
-(extension-name), time-bounded per action, and fail-open — a broken subscriber
-logs telemetry and NEVER blocks the write. Because dispatch lives inside this one
-hook, the settings files carry only core's two hook entries ever; enabling an
-extension never touches the user's settings.
+§5.5, architecture §8): after its own validation it fans the write out to enabled
+extensions' declarative `contributes.hooks` subscriptions (the v2 hook-record
+vocabulary — `on`/`verb`/`filter`/`run`/`budget_ms`). The dispatch is ordered
+(extension-name), time-bounded per subscriber (`budget_ms`), and fail-open — a
+broken subscriber logs telemetry and NEVER blocks the write. Because dispatch
+lives inside this one hook, the settings files carry only core's two hook entries
+ever; enabling an extension never touches the user's settings.
 
 Path -> contract inference:
   status.yaml                      -> ledger
@@ -23,8 +24,11 @@ Path -> contract inference:
   skills/manifest.yaml             -> skills-manifest
   improvements/*.yaml              -> proposal
   retros/*.retro.yaml              -> retro
-  (anything else)                  -> no-op (extension artifacts under x/<name>/
-                                     validate via their manifest, not core here)
+  x/<ext>/…                        -> an enabled extension's OWN artifact type
+                                     (resolved from its manifest); not core-
+                                     validated, but fanned out so the extension's
+                                     `validate` hook fires on its own write
+  (anything else)                  -> no-op
 
 Protocol: reads tool-call JSON on stdin; exit 0 = silent pass, exit 2 with a
 message on stderr = feedback shown to the agent. Never blocks non-.fab7/sdlc work.
@@ -85,20 +89,37 @@ def _emit(event, proj_root=None):
 
 
 # --------------------------------------------------------------------------- #
-# Extension event dispatcher (docs/extensions.md §5.5)
+# Extension event dispatcher (docs/extensions.md §5.5, architecture §8) — reads
+# the v2 hook-record vocabulary (`on`/`verb`/`filter`/`run`/`budget_ms`).
 # --------------------------------------------------------------------------- #
-DISPATCH_ACTIONS = {"enqueue", "validate"}
 _ENABLED_CACHE = {}
+# Hard upper bound on a single subscriber's synchronous run (seconds). A manifest
+# `budget_ms` is trusted tier-2 input, but a typo (budget_ms: 5000000) must not
+# hang the agent inside the PostToolUse hook on the extension's own writes. The
+# operator env override is authoritative and NOT clamped (a human chose it).
+_MAX_DISPATCH_BUDGET = 60.0
 
 
-def _dispatch_timeout():
-    """Per-action wall-clock budget for a `validate` subscriber. Parsed
-    defensively: a malformed FAB7_SDLC_DISPATCH_TIMEOUT must never crash the hook
-    (that would suppress core artifact validation, not just dispatch)."""
+def _dispatch_budget(sub):
+    """Per-subscriber wall-clock budget in seconds for an executable verb (§8).
+    FAB7_SDLC_DISPATCH_TIMEOUT overrides (operator cap / test hook) when set —
+    authoritative, uncapped; otherwise the record's positive-int `budget_ms`,
+    clamped to _MAX_DISPATCH_BUDGET so a fat-fingered budget can't hang the hook;
+    else a 5s floor. Parsed defensively — a malformed value must never crash the
+    hook (that would suppress core artifact validation, not just dispatch)."""
+    env = os.environ.get("FAB7_SDLC_DISPATCH_TIMEOUT")
+    if env not in (None, ""):
+        try:
+            return float(env)
+        except (TypeError, ValueError):
+            return 5.0
     try:
-        return float(os.environ.get("FAB7_SDLC_DISPATCH_TIMEOUT", "5") or "5")
-    except (TypeError, ValueError):
-        return 5.0
+        ms = int(sub.get("budget_ms"))
+        if ms > 0:
+            return min(ms / 1000.0, _MAX_DISPATCH_BUDGET)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return 5.0
 
 
 def _enabled_extensions(proj_root):
@@ -122,12 +143,44 @@ def _enabled_extensions(proj_root):
     return result
 
 
-def _event_keys(kind):
-    """The subscription keys a write of this artifact kind triggers."""
-    keys = {f"artifact:{kind}", "artifact:*", "gate"}
+def _events_for(kind):
+    """The §8 lifecycle events this PostToolUse hook emits for a write. Every
+    recognized write is an `artifact:written`; a ledger write is additionally a
+    `story:status-changed`. The other §8 events (gate:evaluated, packet:built, …)
+    are emitted by their own components, never by a file write — a subscription to
+    them validates fine but is dispatched elsewhere (V2-M2)."""
+    evs = ["artifact:written"]
     if kind == "ledger":
-        keys.add("status_change")  # the ledger is the status surface
-    return keys
+        evs.append("story:status-changed")
+    return evs
+
+
+def _sub_matches(sub, events, art_type):
+    """Does this v2 subscription fire for one of the emitted `events`? For
+    `artifact:written`, an optional `filter.type` narrows to the written artifact
+    type (`art_type`); an absent/empty filter matches any type."""
+    on = _sub_on(sub)
+    if on not in events:
+        return False
+    if on == "artifact:written":
+        filt = sub.get("filter")
+        ftype = filt.get("type") if isinstance(filt, dict) else None
+        return ftype is None or ftype == art_type
+    return True
+
+
+def _resolve_ext_type(rel, proj_root):
+    """The extension artifact TYPE (`<ext>:<type>`) for a write under
+    `.fab7/sdlc/x/<ext>/`, matched against enabled extensions' declared
+    `contributes.artifacts[].path` — or None. Read-only, fail-open."""
+    rel = rel.replace("\\", "/")
+    enabled, _resolver, _trust = _enabled_extensions(proj_root)
+    for ext in enabled:
+        for a in (ext.get("manifest", {}).get("contributes") or {}).get("artifacts") or []:
+            if isinstance(a, dict) and a.get("path") and a.get("type"):
+                if a["path"].replace("\\", "/") == rel:
+                    return a["type"]
+    return None
 
 
 def _sub_on(sub):
@@ -153,15 +206,15 @@ def _project_ext_trusted(ext, trust):
     return isinstance(rec, dict) and bool(rec.get("decided_by"))
 
 
-def _dispatch(kind, rel, abs_target, core_ok, proj_root):
+def _dispatch(kind, art_type, rel, abs_target, core_ok, proj_root):
     """Fan a recognized artifact write out to enabled extensions' subscriptions:
-    extension-name order, each action time-bounded, fail-open (§5.5)."""
+    extension-name order, each executable verb time-bounded, fail-open (§8)."""
     if str(os.environ.get("FAB7_SDLC_DISPATCH", "")).lower() == "off":
         return
     enabled, resolver, trust = _enabled_extensions(proj_root)
     if not enabled:
         return
-    keys = _event_keys(kind)
+    events = _events_for(kind)
     for ext in sorted(enabled, key=lambda e: e.get("name") or ""):
         subs = (ext.get("manifest", {}).get("contributes") or {}).get("hooks") or []
         if not subs:
@@ -175,28 +228,32 @@ def _dispatch(kind, rel, abs_target, core_ok, proj_root):
                             "untrusted project extension — tier-2 hooks not dispatched", rel, proj_root)
             continue
         for sub in subs:
-            if isinstance(sub, dict) and _sub_on(sub) in keys:
-                _run_subscription(ext, sub, kind, rel, abs_target, core_ok, resolver, proj_root)
+            if isinstance(sub, dict) and _sub_matches(sub, events, art_type):
+                _run_subscription(ext, sub, kind, art_type, rel, abs_target, core_ok, resolver, proj_root)
 
 
-def _run_subscription(ext, sub, kind, rel, abs_target, core_ok, resolver, proj_root):
+def _run_subscription(ext, sub, kind, art_type, rel, abs_target, core_ok, resolver, proj_root):
     name = ext.get("name") or "?"
-    on, action = _sub_on(sub), sub.get("action")
-    label = f"dispatch:{name}:{on}:{action}"
+    on, verb = _sub_on(sub), sub.get("verb")
+    label = f"dispatch:{name}:{on}:{verb}"
     try:
-        if action == "enqueue":
-            _enqueue(name, {"on": on, "action": "enqueue", "artifact": rel,
-                            "kind": kind, "valid": core_ok, "ext": name}, proj_root)
+        if verb == "enqueue":
+            _enqueue(name, {"on": on, "verb": "enqueue", "artifact": rel, "kind": kind,
+                            "type": art_type, "valid": core_ok, "ext": name}, proj_root)
             _dispatch_event(label, "pass", None, rel, proj_root)
-        elif action == "validate":
+        elif verb == "validate":
             rc = _run_validator(ext, sub, abs_target, resolver, proj_root)
             _dispatch_event(label, "pass" if rc == 0 else "blocked",
                             None if rc == 0 else f"validator exit {rc}", rel, proj_root)
+        elif verb in ("annotate", "propose"):
+            # Reserved verbs (§8): accepted at validation, but their dispatch is
+            # V2-M2. Observe only — never execute, never touch a core outcome.
+            _dispatch_event(label, "pass", f"reserved verb {verb!r} — not dispatched (V2-M2)",
+                            rel, proj_root)
         else:
-            _dispatch_event(label, "blocked",
-                            f"unsupported action {action!r} (enqueue|validate only)", rel, proj_root)
+            _dispatch_event(label, "blocked", f"unsupported verb {verb!r}", rel, proj_root)
     except subprocess.TimeoutExpired:
-        _dispatch_event(label, "blocked", f"timeout after {_dispatch_timeout()}s", rel, proj_root)
+        _dispatch_event(label, "blocked", f"timeout after {_dispatch_budget(sub)}s", rel, proj_root)
     except Exception as exc:  # noqa: BLE001 - fail-open: a subscriber never breaks the write
         _dispatch_event(label, "blocked", f"{type(exc).__name__}: {exc}"[:200], rel, proj_root)
 
@@ -215,20 +272,23 @@ def _enqueue(name, record, proj_root):
 
 
 def _run_validator(ext, sub, abs_target, resolver, proj_root):
-    """Run a declared validator command against the written artifact, `{ext}`
-    expanded to the extension's absolute path, time-bounded. Returns the exit
-    code (nonzero => the subscriber flagged the artifact — logged, not blocking).
-    Runs in its own session so a timeout kills the whole process group, not just
-    the shell (no orphaned grandchildren). Raises TimeoutExpired on timeout."""
-    template = sub.get("validator")
+    """Run a `validate` subscriber's `run` command against the written artifact,
+    `{ext}` expanded to the extension's absolute path and `{path}` (if present) to
+    the artifact — else the quoted path is appended — time-bounded by the
+    subscriber's budget (§8). Returns the exit code (nonzero => the subscriber
+    flagged the artifact — logged, not blocking). Runs in its own session so a
+    timeout kills the whole process group, not just the shell (no orphaned
+    grandchildren). Raises TimeoutExpired on timeout."""
+    template = sub.get("run")
     if not template:
-        raise ValueError("validate subscription missing 'validator'")
+        raise ValueError("validate subscription missing 'run'")
     cmd = resolver.expand(ext, template) if resolver else template.replace("{ext}", ext["path"])
-    full = f"{cmd} {shlex.quote(abs_target)}"
+    full = cmd.replace("{path}", shlex.quote(abs_target)) if "{path}" in cmd \
+        else f"{cmd} {shlex.quote(abs_target)}"
     proc = subprocess.Popen(full, shell=True, cwd=proj_root, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        proc.wait(timeout=_dispatch_timeout())
+        proc.wait(timeout=_dispatch_budget(sub))
         return proc.returncode
     except subprocess.TimeoutExpired:
         try:
@@ -293,21 +353,31 @@ def main():
         parts = abs_target.replace("\\", "/").split("/.fab7/sdlc/")
         rel = ".fab7/sdlc/" + parts[1] if len(parts) == 2 else os.path.basename(abs_target)
         proj_root = parts[0] if len(parts) == 2 else None
-        kind = _infer_type(rel)
-        if kind is None:
-            continue
-
-        problems = va.validate_one(abs_target, kind)
-        ok = not problems
-        _emit({
-            "event": "gate", "gate": f"artifact:{kind}", "result": "pass" if ok else "blocked",
-            "persona": "hook", "path": rel,
-            "reason": None if ok else "; ".join(problems[:5]),
-        }, proj_root)
+        kind = _infer_type(rel)          # core contract type, or None
+        art_type = kind
+        if kind is not None:
+            problems = va.validate_one(abs_target, kind)
+            ok = not problems
+            _emit({
+                "event": "gate", "gate": f"artifact:{kind}", "result": "pass" if ok else "blocked",
+                "persona": "hook", "path": rel,
+                "reason": None if ok else "; ".join(problems[:5]),
+            }, proj_root)
+        else:
+            # Not a core artifact — maybe an enabled extension's OWN artifact type,
+            # written under .fab7/sdlc/x/<ext>/. Core does not field-validate it
+            # (an extension re-validating core types is forbidden, §5.7); we still
+            # fan the write out so the extension's own `validate` hook fires.
+            art_type = None
+            if proj_root and rel.replace("\\", "/").startswith(".fab7/sdlc/x/"):
+                art_type = _resolve_ext_type(rel, proj_root)
+            if art_type is None:
+                continue
+            problems, ok = [], True
         # Fan out to enabled extensions' subscriptions (fully fail-open internally;
         # wrapped again so nothing here can ever change the write's outcome).
         try:
-            _dispatch(kind, rel, abs_target, ok, proj_root)
+            _dispatch(kind, art_type, rel, abs_target, ok, proj_root)
         except Exception:  # noqa: BLE001
             pass
         if not ok:

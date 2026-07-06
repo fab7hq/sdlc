@@ -64,6 +64,8 @@ contributes:
 """), [])
 
     def test_tier2_setup_ok(self):
+        # v2 hook record: on ∈ §8 events, verb ∈ closed set, own-namespace validate
+        # with a positive budget_ms (STORY-013 AC4).
         self.assertEqual(check("""
 name: "code-graph"
 version: "0.1.0"
@@ -76,7 +78,7 @@ setup:
   teardown: ["python3 {ext}/scripts/setup.py --remove"]
 contributes:
   hooks:
-    - {on: "artifact:code-graph:seams", action: "validate"}
+    - {on: "artifact:written", filter: {type: "code-graph:seams"}, verb: "validate", run: "python3 {ext}/v.py {path}", budget_ms: 2000}
 """), [])
 
 
@@ -109,6 +111,8 @@ class TestTrustTierCoupling(unittest.TestCase):
         self.assertTrue(any("trust_tier must be one of" in p for p in problems), problems)
 
     def test_hooks_require_tier2(self):
+        # A well-formed v2 hook at tier 1 must still fail tier coupling (hooks ⇒
+        # tier 2), isolating the coupling rule from the AC4 shape checks.
         problems = check("""
 name: "x"
 version: "0.1.0"
@@ -117,7 +121,7 @@ requires_core: ">=0.1"
 trust_tier: 1
 source: "a/x@1"
 contributes:
-  hooks: [{on: "gate", action: "enqueue"}]
+  hooks: [{on: "gate:evaluated", verb: "enqueue"}]
 """)
         self.assertTrue(any("must be 2" in p for p in problems), problems)
 
