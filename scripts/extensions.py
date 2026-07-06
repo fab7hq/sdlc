@@ -190,6 +190,30 @@ def apply_enablement(exts, config=None, env=None):
 
 
 # --------------------------------------------------------------------------- #
+# The exclusive-socket rule (§4.3), shared by flat aliases, capability slots, and
+# single-arity evidence — one mechanism, never a bespoke third. Given the NEW
+# requests for an exclusive key (keys the caller has already excluded when a
+# sticky grant exists, denying the newcomer inline), grant an uncontested request
+# and materialize it; send a contested one to nobody. Callers persist the returned
+# grant map so the decision is durable config, not scan-order luck.
+# --------------------------------------------------------------------------- #
+def _contest(requests, grants):
+    """(grants, contested, changed) for the new exclusive requests. `requests`:
+    {key: [ext_name, ...]} (distinct extensions). `grants`: existing {key: ext}.
+    Exactly one requester -> granted + recorded (changed); two+ -> contested,
+    granted to nobody (a human writes the winner)."""
+    grants = dict(grants or {})
+    contested, changed = [], False
+    for key, owners in requests.items():
+        if len(owners) == 1:  # exactly one extension wants it -> grant (§4.3)
+            grants[key] = owners[0]
+            changed = True
+        else:  # two+ extensions -> nobody, human resolves
+            contested.append((key, sorted(owners)))
+    return grants, contested, changed
+
+
+# --------------------------------------------------------------------------- #
 # Materialized alias grants (§4.3)
 # --------------------------------------------------------------------------- #
 def resolve_aliases(enabled_exts, config, core_cmds):
@@ -214,13 +238,7 @@ def resolve_aliases(enabled_exts, config, core_cmds):
                 owners = requests.setdefault(flat, [])
                 if ext["name"] not in owners:  # dedup: distinct EXTENSIONS, not entries
                     owners.append(ext["name"])
-    contested, changed = [], False
-    for flat, owners in requests.items():
-        if len(owners) == 1:  # exactly one extension wants it -> grant (§4.3)
-            aliases[flat] = owners[0]
-            changed = True
-        else:  # two+ extensions -> nobody, human resolves
-            contested.append((flat, sorted(owners)))
+    aliases, contested, changed = _contest(requests, aliases)
     return aliases, contested, denies, changed
 
 
@@ -255,6 +273,49 @@ def resolve_slots(enabled_exts):
         else:
             contested.append((slot, sorted(owners)))
     return slots, contested
+
+
+# --------------------------------------------------------------------------- #
+# Single-arity evidence grants (§5.6, §4.3) — an evidence slot core declares as
+# arity `one` (`blast-radius`: two competing blast-radius numbers are worse than
+# none) is an EXCLUSIVE socket, so it contests + materializes EXACTLY like a flat
+# alias (resolve_aliases above), through the same _contest mechanism — never a
+# bespoke third rule. Many-arity evidence (`lessons.graph_anchor`) is additive and
+# is not tracked here (it composes in name order at query time, §5.5). Grants land
+# in `.fab7/sdlc/extensions.yaml` under `evidence_grants:` (mirroring `aliases:`)
+# and are sticky: a provider enabled after a grant exists is DENIED (report line),
+# never steals it — resolution is always a deliberate human config edit.
+# --------------------------------------------------------------------------- #
+def single_arity_evidence_slots():
+    """Evidence slots core declares as arity `one` — the exclusive evidence slots."""
+    return {n for n, s in CORE_SLOTS.items()
+            if s["kind"] == "evidence" and s.get("arity") == "one"}
+
+
+def resolve_evidence_grants(enabled_exts, config):
+    """Return (grants, contested, denies, changed) for the single-arity evidence
+    slots, mirroring resolve_aliases: an uncontested sole provider is granted +
+    materialized; two providers with no grant contest to nobody; an existing grant
+    is sticky (a later provider is denied). `grants` maps slot -> ext name."""
+    grants = dict(config.get("evidence_grants") or {})
+    single = single_arity_evidence_slots()
+    denies, requests = [], {}
+    for e in enabled_exts:
+        for s in (e["manifest"].get("contributes") or {}).get("strengthens") or []:
+            if not isinstance(s, dict):
+                continue
+            slot = s.get("input")
+            if slot not in single or not s.get("command"):
+                continue
+            if slot in grants:
+                if grants[slot] != e["name"]:  # sticky: newcomer denied, grant kept
+                    denies.append((slot, e["name"], f"already granted to {grants[slot]}"))
+            else:
+                owners = requests.setdefault(slot, [])
+                if e["name"] not in owners:  # distinct EXTENSIONS, not entries
+                    owners.append(e["name"])
+    grants, contested, changed = _contest(requests, grants)
+    return grants, contested, denies, changed
 
 
 # --------------------------------------------------------------------------- #
@@ -369,11 +430,17 @@ def normalize_manifest(ext):
 # Resolver (§4.4)
 # --------------------------------------------------------------------------- #
 class Resolver:
-    def __init__(self, enabled_exts, aliases, slots=None):
+    def __init__(self, enabled_exts, aliases, slots=None,
+                 evidence_grants=None, contested_evidence=None):
         self._enabled = list(enabled_exts)
         self._by_name = {e["name"]: e for e in enabled_exts}
         self._aliases = dict(aliases or {})
         self._slots = dict(slots or {})
+        # Single-arity evidence resolution (§5.6): the materialized grant map and
+        # the set of slots currently contested (granted to nobody). Default empty
+        # so a bare Resolver over a single-provider set behaves exactly as before.
+        self._evidence_grants = dict(evidence_grants or {})
+        self._contested_evidence = {s for s, _ in (contested_evidence or [])}
         self._commands, self._artifact_types = {}, {}
         for e in enabled_exts:
             contributes = e["manifest"].get("contributes") or {}
@@ -486,11 +553,33 @@ class Resolver:
                  "evidence": r["payload"]["evidence"], "check": r["payload"]["check"]}
                 for r in self.decorations(f"gate:{gate}", mode="strengthen")]
 
+    def resolve_evidence(self, slot):
+        """Resolve evidence slot `slot` to (records, contested), applying declared
+        arity (§5.6). A single-arity slot (`blast-radius`) yields the granted or
+        sole provider's records — or `([], True)` when two+ providers contend with
+        no grant (contested → nobody, like an alias). A many-arity slot yields all
+        providers in extension-name order (unchanged). Records are the raw
+        `provide` decorations, {ext}-expanded; an unknown slot is treated as
+        many-arity (fail-open). This is the single arity chokepoint every evidence
+        surface (strengthens_inputs, the CLI) funnels through."""
+        recs = self.decorations(f"evidence:{slot}", mode="provide")
+        if CORE_SLOTS.get(slot, {}).get("arity") != "one":
+            return recs, False
+        if slot in self._contested_evidence:
+            return [], True
+        owner = self._evidence_grants.get(slot)
+        if owner:
+            return [r for r in recs if r["ext"] == owner], False
+        return recs, False  # sole provider (or none) — no contest
+
     def strengthens_inputs(self, slot):
         """Every enabled extension's `strengthens` entry that fills core's optional
-        evidence input `slot` (e.g. blast-radius), {ext}-expanded (§5.6)."""
+        evidence input `slot` (e.g. blast-radius), {ext}-expanded (§5.6), with the
+        slot's declared arity applied — a single-arity slot resolves to its granted
+        provider or, if contested, to nobody (empty)."""
+        recs, _ = self.resolve_evidence(slot)
         return [{"ext": r["ext"], "input": slot, "command": r["payload"]["command"]}
-                for r in self.decorations(f"evidence:{slot}", mode="provide")]
+                for r in recs]
 
 
 # --------------------------------------------------------------------------- #
@@ -924,17 +1013,27 @@ def load(project_root=None, roots=None, persist=True, env=None):
     enabled = [e for e in exts if e["enabled"]]
     aliases, contested, denies, changed = resolve_aliases(enabled, config, core_command_names())
     slots, contested_slots = resolve_slots(enabled)
-    if persist and changed:
+    evidence_grants, contested_evidence, evidence_denies, ev_changed = \
+        resolve_evidence_grants(enabled, config)
+    if persist and (changed or ev_changed):
         config.setdefault("version", 1)
-        config["aliases"] = aliases
+        # Only materialize each grant map once it actually holds a grant, so a
+        # project that materializes one map never gains an empty sibling key.
+        if aliases:
+            config["aliases"] = aliases
+        if evidence_grants:
+            config["evidence_grants"] = evidence_grants
         save_config(config, pr)
     report = {"all": exts, "enabled": enabled, "aliases": aliases,
               "contested": contested, "denies": denies,
               "slots": slots, "contested_slots": contested_slots,
+              "evidence_grants": evidence_grants,
+              "contested_evidence": contested_evidence,
+              "evidence_denies": evidence_denies,
               "unknown_inputs": unknown_evidence_inputs(enabled)}
     if persist:  # index is regenerated local state — refresh it on every scan
         write_index(report, pr)
-    return Resolver(enabled, aliases, slots), report
+    return Resolver(enabled, aliases, slots, evidence_grants, contested_evidence), report
 
 
 # --------------------------------------------------------------------------- #
@@ -1154,6 +1253,12 @@ def main(argv=None):
         for slot, names in report["contested_slots"]:
             print(f"  slot '{slot}' contested ({', '.join(names)}) — granted to nobody; "
                   f"resolve by disabling all but one provider", file=sys.stderr)
+        for slot, names in report.get("contested_evidence", []):
+            print(f"  evidence slot '{slot}' contested ({', '.join(names)}) — granted to "
+                  f"nobody; assign it in .fab7/sdlc/extensions.yaml evidence_grants:",
+                  file=sys.stderr)
+        for slot, name, why in report.get("evidence_denies", []):
+            print(f"  evidence slot '{slot}' denied to {name} ({why})", file=sys.stderr)
         for ext_name, key in report.get("unknown_inputs", []):
             print(f"  evidence input '{key}' (declared by {ext_name}) is not a known core "
                   f"slot — known: {', '.join(sorted(known_evidence_slots()))}", file=sys.stderr)
@@ -1183,14 +1288,20 @@ def main(argv=None):
         return 0
     if args.cmd == "strengthens":
         if args.gate:
-            out = resolver.strengthens_for_gate(args.gate)
-        elif args.input_slot:
-            out = resolver.strengthens_inputs(args.input_slot)
-        else:
-            print("error: strengthens needs --gate <G> or --input <slot>", file=sys.stderr)
-            return 2
-        print(json.dumps(out))
-        return 0
+            print(json.dumps(resolver.strengthens_for_gate(args.gate)))
+            return 0
+        if args.input_slot:
+            recs, contested = resolver.resolve_evidence(args.input_slot)
+            out = [{"ext": r["ext"], "input": args.input_slot,
+                    "command": r["payload"]["command"]} for r in recs]
+            print(json.dumps(out))  # [] when contested (granted to nobody)
+            if contested:
+                print(f"evidence slot '{args.input_slot}' contested — granted to nobody; "
+                      f"resolve in .fab7/sdlc/extensions.yaml evidence_grants:", file=sys.stderr)
+                return 1
+            return 0
+        print("error: strengthens needs --gate <G> or --input <slot>", file=sys.stderr)
+        return 2
     if args.cmd == "points":
         reg = points_registry()
         if args.json:
@@ -1222,10 +1333,29 @@ def main(argv=None):
                         r["min_tier"], r["arity"])))
         return 0
     if args.cmd == "decorations":
-        recs = resolver.decorations(args.target, args.mode, args.ext)
+        # A single-arity evidence target is exclusive: route it through the arity
+        # chokepoint so `decorations --target evidence:blast-radius` honors the
+        # grant/contest exactly as `strengthens --input` does (§5.6, AC1). All
+        # other targets stay the raw composed view.
+        contested_ev = False
+        ev_slot = (args.target.split(":", 1)[1]
+                   if args.target and args.target.startswith("evidence:") else None)
+        if ev_slot and CORE_SLOTS.get(ev_slot, {}).get("arity") == "one":
+            recs, contested_ev = resolver.resolve_evidence(ev_slot)
+            if args.mode is not None:
+                recs = [r for r in recs if r["mode"] == args.mode]
+            if args.ext is not None:
+                recs = [r for r in recs if r["ext"] == args.ext]
+        else:
+            recs = resolver.decorations(args.target, args.mode, args.ext)
         if args.json:
             print(json.dumps(recs, indent=2))
-            return 0
+            return 1 if contested_ev else 0
+        if contested_ev:
+            print(f"target '{args.target}' is a contested single-arity evidence slot — "
+                  f"granted to nobody; resolve in .fab7/sdlc/extensions.yaml evidence_grants:",
+                  file=sys.stderr)
+            return 1
         if not recs:
             sel = " ".join(f"{k}={v}" for k, v in
                            (("target", args.target), ("mode", args.mode), ("ext", args.ext)) if v)

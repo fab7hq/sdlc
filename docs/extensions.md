@@ -464,7 +464,14 @@ errors degrade to the dormant path and log; evidence is enrichment, never a
 dependency). **Arity is declared per slot** in the points registry:
 `blast-radius` is `one` (two competing blast-radius numbers are worse than none —
 contested → nobody, like slots); a future many-arity slot composes in
-extension-name order.
+extension-name order. A single-arity slot is an **exclusive socket**, so it
+materializes exactly like a flat alias (§4.3): a sole provider is auto-granted
+into `.fab7/sdlc/extensions.yaml` under `evidence_grants:` and thereafter sticky;
+a contested slot is granted to nobody and surfaced in the scan report
+(`evidence slot 'blast-radius' contested (…) — assign it in … evidence_grants:`)
+for a human to resolve. `strengthens --input <slot>` /
+`decorations --target evidence:<slot>` return empty and exit non-zero while
+contested.
 
 **Capability slots (sealed-core resolution).** So a core task can name a
 *capability* — "the enabled discovery provider", "the enabled strengthening
@@ -556,10 +563,19 @@ Per-project state — `.fab7/sdlc/extensions.yaml`:
 version: 1
 enabled: []                   # explicit enables (required for project-root exts)
 disabled: [code-graph]        # opt-outs of default-enabled bundled/user exts
+aliases:                      # materialized flat-alias grants (§4.3), sticky
+  explore: code-graph
+evidence_grants:              # materialized single-arity evidence grants (§5.6), sticky
+  blast-radius: code-graph
 config:
   code-graph: {engine: scan}
   plan-sync: {repo: fab7hq/sdlc, project: "Delivery"}
 ```
+
+`aliases:` and `evidence_grants:` are the two materialized-grant maps: a sole
+requester is auto-written here and thereafter sticky (enabling a second provider
+later is denied, never steals the grant); a simultaneous contest is left for a
+human to resolve by writing the winner. Same exclusive-socket rule, §4.3.
 
 ## 7. Trust model
 
