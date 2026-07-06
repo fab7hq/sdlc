@@ -328,7 +328,10 @@ is generated, this is the rationale.
 - **Events:** `packet:built`, `result:returned`.
 - **Sockets:** `add-command` (additive, T1); `add-knowledge` (additive, T0 —
   two sources, one socket: manifest-static and Scout's runtime human-gated
-  path, `docs/extensions.md` §5.4). New personas from extensions: deferred.
+  path, `docs/extensions.md` §5.4). Both sources address personas the same way:
+  the skills manifest's `decorates:` values are `persona:<role_key>` /
+  `phase:<name>` addresses, validated against this registry by
+  `--type skills-manifest` (STORY-023). New personas from extensions: deferred.
 
 ### `command:*` — the invocable surface
 - **Definition:** persona entry → 1:1 task file; extension commands carry the

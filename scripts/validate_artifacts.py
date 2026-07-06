@@ -54,6 +54,15 @@ GATE_DECISIONS = {"PASS", "CONCERNS", "FAIL", "WAIVED"}
 SKILLS_TOP = ["version", "discovered_at", "skills"]
 SKILL_PER_FIELD = ["name", "source", "install_count", "status", "decorates", "phase", "trust_decision"]
 SKILL_STATUSES = {"proposed", "approved", "installed", "rejected"}
+# The closed lifecycle phase set (constitution — SKILL.md phase table; no
+# extension adds one, §7 `phase:*`). Held here as a validator constant so a
+# manifest `decorates: [phase:<name>]` address validates against the same set
+# core routes on; tests/test_skills_manifest_addresses.py cross-checks it
+# against SKILL.md so the two never drift. Persona role keys are NOT held here —
+# they come live from the points registry (agents/subagents.yaml, §7).
+LIFECYCLE_PHASES = {
+    "discover", "design", "plan", "build", "review", "validate", "release", "learn",
+}
 # Fallback quality bar, used only when no policy file is present. The live
 # values come from config/policy.yaml (skill) overridden by .fab7/sdlc/policy.yaml
 # (project) — see _load_policy().
@@ -465,10 +474,58 @@ def check_gate(obj):
     return missing
 
 
+def _registry_persona_addresses():
+    """The `persona:<role_key>` address set from the points registry (§7,
+    sourced from agents/subagents.yaml). Returns None when extensions.py is
+    unavailable — the sealed-core registry lives there and this module imports
+    it lazily (extensions.py imports THIS one, so a top-level import is
+    circular). A None result degrades persona-key checking to shape-only, never
+    crashes the manifest check; phase addresses still validate against the
+    local LIFECYCLE_PHASES constant either way."""
+    try:
+        import extensions as _ext  # noqa: E402 — scripts/ is on sys.path
+    except ImportError:
+        return None
+    try:
+        return {r["address"] for r in _ext.points_rows()
+                if r["address"].startswith("persona:")}
+    except Exception:
+        return None
+
+
+def _check_decorates_address(value, persona_addrs):
+    """One `decorates` entry must be a component address: `persona:<role_key>`
+    (STORY-023 AC1 — role keys from agents/subagents.yaml, never display names)
+    or `phase:<name>` (the closed lifecycle set). Returns an error fragment, or
+    None when the address is valid. The message always shows the correct
+    address form — including for the legacy display-name form (AC2: this
+    validator REJECTS old-form values rather than normalizing them, so there is
+    one target vocabulary and no core-held display-name→key map to drift)."""
+    form = "use persona:<role_key> (from agents/subagents.yaml, not a display name) or phase:<name>"
+    if not isinstance(value, str) or not value.strip():
+        return f"{value!r} is not a component address — {form}"
+    kind, sep, leaf = value.partition(":")
+    if not sep or not leaf:
+        return f"{value!r} is not a component address — {form}"
+    if kind == "persona":
+        # persona_addrs None => registry unavailable; accept a well-formed
+        # persona:<key> without the membership check (shape-only degrade).
+        if persona_addrs is not None and value not in persona_addrs:
+            return f"{value!r} is not a known role — {form}"
+        return None
+    if kind == "phase":
+        if leaf not in LIFECYCLE_PHASES:
+            return (f"{value!r} is not a known phase — use phase:<name> where "
+                    f"<name> is one of {sorted(LIFECYCLE_PHASES)}")
+        return None
+    return f"{value!r} is not a component address — {form}"
+
+
 def check_skills_manifest(obj):
     problems = []
     if not isinstance(obj, dict):
         return ["<root must be a mapping>"]
+    persona_addrs = _registry_persona_addresses()
     policy = _load_policy()
     install_min = policy["install_count_min"]
     stars_min = policy["stars_min"]
@@ -490,6 +547,17 @@ def check_skills_manifest(obj):
             present, value = get_dotted(sk, f)
             if not present or value is None:
                 problems.append(f"{label}.{f}")
+        # decorates values are component addresses validated against the points
+        # registry address space (STORY-023 AC1): persona:<role_key> / phase:<name>.
+        decorates = sk.get("decorates")
+        if decorates is not None:
+            if not isinstance(decorates, list):
+                problems.append(f"{label}.decorates (must be a list of component addresses)")
+            else:
+                for j, addr in enumerate(decorates):
+                    err = _check_decorates_address(addr, persona_addrs)
+                    if err:
+                        problems.append(f"{label}.decorates[{j}] {err}")
         status = sk.get("status")
         if status is not None and status not in SKILL_STATUSES:
             problems.append(f"{label}.status must be one of {sorted(SKILL_STATUSES)} (got {status!r})")

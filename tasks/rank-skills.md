@@ -24,7 +24,7 @@ Order the `proposed` candidates that `discover-skills` produced so the `G_SKILLS
 
 1. Load `.fab7/sdlc/skills/manifest.yaml` and select only entries at `status: proposed`. Ignore `rejected` ones (their reasons stand).
 2. Confirm each candidate's metadata is present and concrete: install count, source owner, stars. If any field is missing, treat the candidate as unrankable and flag it back to `discover-skills` rather than guessing a value.
-3. Rank within each `decorates`/persona group, in this precedence: (a) source reputation — allowlisted owner first; (b) install count, descending; (c) stars, descending. Break ties by most recent maintained release.
+3. Rank within each `decorates` group — one group per `persona:<role_key>` / `phase:<name>` address — in this precedence: (a) source reputation — allowlisted owner first; (b) install count, descending; (c) stars, descending. Break ties by most recent maintained release.
 4. Record a one-line ranking rationale per candidate citing the deciding metric. Separate the observed metric from any assumption about fitness.
 5. Write the ordered list back into the manifest as a `rank` field per entry; keep `status: proposed` and leave `trust_decision` empty. **(elicit: false)**
 6. Stop at the trust gate. Do **not** install anything. Hand the ranked manifest to `decorate-roles` only after `G_SKILLS_TRUST` sign-off.

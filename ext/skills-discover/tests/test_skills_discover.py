@@ -176,7 +176,7 @@ class TestGovernanceStaysCore(unittest.TestCase):
                     '    install_count: 5000\n'
                     '    stars: 800\n'
                     '    status: "approved"\n'
-                    '    decorates: ["solution_architect"]\n'
+                    '    decorates: ["persona:solution_architect"]\n'  # component address (STORY-023)
                     '    phase: "design"\n'
                     '    trust_decision:\n'
                     '      decided_by: "brian"\n'

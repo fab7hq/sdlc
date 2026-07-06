@@ -390,9 +390,13 @@ and `phase:*` targets — one socket, two sources:
 - **Runtime-sourced (human-gated).** Scout's discover → rank → trust →
   decorate pipeline acquires external skills mid-project. It is the same
   decoration, entered through the `G_SKILLS_TRUST` gate instead of a manifest:
-  the skills manifest's `decorates:` values become component addresses
-  (`persona:quinn`, `phase:review`) in v2, so both sources share one target
-  vocabulary and one trust ladder (§7 tier 0).
+  the skills manifest's `decorates:` values **are** component addresses
+  (`persona:<role_key>` from `agents/subagents.yaml`, optionally `phase:<name>`),
+  so both sources share one target vocabulary and one trust ladder (§7 tier 0).
+  `validate_artifacts.py --type skills-manifest` checks each `decorates` address
+  against the points registry (unknown role key / phase, or a legacy
+  display-name value, fails with the correct address form). Shipped in
+  STORY-023.
 
 Additionally, gen.py maintains one marker-guarded **extensions index** — one
 line per enabled extension (name, commands, one-line usage). Ada loads it at
@@ -773,7 +777,8 @@ v2 (the normalization, in order — each step is independently shippable):
    artifact hook (the seed exists); `annotate`/`propose` land with the first
    consumer.
 7. **Scout vocabulary unification** — skills-manifest `decorates:` values
-   become component addresses (§5.4); vocabulary change only.
+   are component addresses (§5.4), validated against the points registry;
+   vocabulary change only. ✅ (STORY-023)
 8. **Conformance suite + scaffold** — the §12 lints and templates;
    `/fab7-sdlc:extend scaffold <name>` emits a pre-wired extension.
 

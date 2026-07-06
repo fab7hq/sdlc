@@ -64,9 +64,16 @@ personas run as plain base skills.
    allowlist **and** stars ≥ the configured floor). Record why each rejected
    candidate failed. Do not lower the bar for convenience. (The provider may
    pre-screen with its own defaults, but this core bar is authoritative.)
-4. **Map to personas.** For each surviving candidate, record which persona/phase
-   it decorates (tech-stack → John/Devin; testing → Quinn; security → Sam;
-   design-system → Uma; deploy → Rex; business-domain → Mara).
+4. **Map to persona addresses.** For each surviving candidate, record which
+   persona/phase it decorates as component addresses — `persona:<role_key>`
+   (role keys from `agents/subagents.yaml`, never display names) and optionally
+   `phase:<name>`: tech-stack → `persona:solution_architect` /
+   `persona:build_engineer`; testing → `persona:test_architect`; security →
+   `persona:security_reviewer`; design-system → `persona:ux_designer`; deploy →
+   `persona:release_manager`; business-domain → `persona:discovery_analyst`;
+   product/spec → `persona:product_manager`. See `references/skills-decoration.md`
+   for the full mapping table; the addresses validate against
+   `python3 scripts/extensions.py points`.
 5. **Write the manifest.** Create/update `.fab7/sdlc/skills/manifest.yaml` with
    each candidate as `status: proposed`, its metadata, and `decorates`/`phase`.
    Leave `trust_decision` empty. **(elicit: false)**

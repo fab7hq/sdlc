@@ -637,7 +637,7 @@ skills:
     install_count: 12000
     stars: 800
     reputation: "trusted-owner"          # allowlist hit | unknown
-    decorates: ["John (Solution Architect)", "Devin (Build Engineer)"]
+    decorates: ["persona:solution_architect", "persona:build_engineer"]  # component addresses: persona:<role_key> / phase:<name>
     phase: ["design", "build"]
     status: "proposed | approved | installed | rejected"
     rank: null
