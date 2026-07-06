@@ -81,7 +81,7 @@ RETRO_LESSON_FIELDS = ["mistake", "lesson", "followup"]
 # here so every downstream mechanism (scanner, overlay, dispatcher) only ever
 # sees valid manifests. Unknown contribution keys are an ERROR, never ignored.
 EXT_TOP = ["name", "version", "description", "requires_core", "trust_tier", "contributes"]
-EXT_CONTRIB_KEYS = {"commands", "agents", "skill", "hooks", "strengthens", "artifacts", "checklists", "templates"}
+EXT_CONTRIB_KEYS = {"commands", "agents", "skill", "hooks", "strengthens", "artifacts", "checklists", "templates", "risk_rules"}
 EXT_CMD_FIELDS = ["persona", "command", "task"]
 EXT_ARTIFACT_FIELDS = ["path", "type", "validator"]
 EXT_TIERS = {0, 1, 2}
@@ -639,14 +639,15 @@ def check_extension(obj, path=None):
     # Per §7 + AC3: these require tier >= 1. `checklists` is a tier-0 knowledge
     # contribution (§7 row 0); `agents` is deferred (§5.3) and not in AC3, so it is
     # deliberately excluded from the tier-1 requirement. `templates` register at T1
-    # (§5.8, STORY-020 AC4) — the per-mode `register` tier is also enforced by
-    # extensions.check_manifest; this is the field-level floor.
+    # (§5.8, STORY-020 AC4); `risk_rules` contribute-rule at T1 (§5.8, STORY-021 —
+    # a domain rule teaching the risk engine is trusted knowledge). The per-mode
+    # tiers are also enforced by extensions.check_manifest; this is the field floor.
     has_t1 = any(not _is_empty(contributes.get(k))
-                 for k in ("commands", "strengthens", "artifacts", "templates"))
+                 for k in ("commands", "strengthens", "artifacts", "templates", "risk_rules"))
     if runs_code and tier_int != 2:
         problems.append("trust_tier must be 2 when setup.run/teardown or hooks are present (§7)")
     elif has_t1 and (tier_int is None or tier_int < 1):
-        problems.append("trust_tier must be >= 1 when commands/strengthens/artifacts/templates are present (§7)")
+        problems.append("trust_tier must be >= 1 when commands/strengthens/artifacts/templates/risk_rules are present (§7)")
 
     # Third-party (tier >= 1) manifests must pin their source (§8).
     if tier_int is not None and tier_int >= 1:
@@ -683,6 +684,17 @@ def check_extension(obj, path=None):
         at = a.get("type")
         if isinstance(at, str) and name and not at.startswith(f"{name}:"):
             problems.append(f"contributes.artifacts[{i}].type must be '{name}:<type>' (§4.2)")
+
+    # Field floor for risk_rules (§5.8, STORY-021): a rule must be a mapping with a
+    # name (the provenance handle). The raise-only schema (allowed keys, matchers,
+    # list shapes) is enforced deeper by extensions.check_manifest; a nameless or
+    # non-mapping rule is caught here so it is never silently dropped by normalize.
+    for i, r in enumerate(contributes.get("risk_rules") or []):
+        if not isinstance(r, dict):
+            problems.append(f"contributes.risk_rules[{i}] (must be a mapping)")
+            continue
+        if _is_empty(r.get("name")):
+            problems.append(f"contributes.risk_rules[{i}].name")
 
     # Registry-checked decoration legality (STORY-013 / FR-3): every normalized
     # decoration must address a real socket with an accepted mode at a declared

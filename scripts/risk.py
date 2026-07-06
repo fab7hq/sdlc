@@ -36,6 +36,18 @@ def _load_rubric():
     return {}
 
 
+def _contributed_rules():
+    """Enabled extensions' contributed rubric rules (STORY-021 / FR-11), or [] if
+    the extension mechanism is absent or errors. Lazily imported so risk.py has no
+    hard dependency on extensions.py (sealed core, zero-dep) and degrades to core
+    rules alone rather than crash the risk gate."""
+    try:
+        import extensions  # noqa: E402 - scripts/ is on sys.path; lazy to stay zero-dep
+    except ImportError:
+        return []
+    return extensions.contributed_risk_rules()
+
+
 def _path_hit(patterns, paths):
     for pat in patterns or []:
         for p in paths:
@@ -50,8 +62,18 @@ def _kw_hit(keywords, text):
     return any(k.lower() in low for k in (keywords or []))
 
 
-def assess(paths=None, text="", fan_in=None, ceremony="standard", rubric=None):
-    """Return {risk, matched, required_gates, basis}."""
+def assess(paths=None, text="", fan_in=None, ceremony="standard", rubric=None,
+           contributed=None):
+    """Return {risk, matched, required_gates, basis}.
+
+    `contributed` is the list of enabled extensions' contributed rubric rules
+    (STORY-021 / FR-11), each `{ext, name, paths, keywords}`. They are merged
+    AFTER core rules, in extension-name order, and a matched one is recorded with
+    `<ext>:<name>` provenance so the ledger's `risk_basis` shows exactly which
+    extension raised the risk. A contributed rule can only ADD a high-risk match
+    (raise-only by schema, §5.8) — it never removes a core match or a gate. When
+    `contributed` is empty/None the output is byte-identical to a core-only tree
+    (no-extension parity)."""
     rubric = rubric if rubric is not None else _load_rubric()
     paths = paths or []
     gate_sets = rubric.get("gate_sets") or {}
@@ -65,6 +87,10 @@ def assess(paths=None, text="", fan_in=None, ceremony="standard", rubric=None):
     for rule in rubric.get("rules") or []:
         if _path_hit(rule.get("paths"), paths) or _kw_hit(rule.get("keywords"), text):
             matched.append(rule.get("name", "rule"))
+    # Contributed rules merge after core, provenance-tagged (§5.8 monotone).
+    for cr in contributed or []:
+        if _path_hit(cr.get("paths"), paths) or _kw_hit(cr.get("keywords"), text):
+            matched.append(f"{cr.get('ext', '?')}:{cr.get('name', 'rule')}")
 
     basis = list(matched)
     fan_in = _as_int(fan_in)
@@ -107,7 +133,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     paths = [p for p in args.paths.split(",") if p]
-    result = assess(paths=paths, text=args.text, fan_in=args.fan_in, ceremony=args.ceremony)
+    result = assess(paths=paths, text=args.text, fan_in=args.fan_in, ceremony=args.ceremony,
+                    contributed=_contributed_rules())
     if args.json:
         print(json.dumps(result, indent=2))
     else:

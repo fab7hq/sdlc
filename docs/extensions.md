@@ -153,6 +153,8 @@ contributes:                     # §5 — every contribution point is declarati
   checklists: []                 # may ADD items to existing checklists, never remove (§5.8)
   templates: []                  # register OWN namespaced templates <ext>:<name> (§5.8);
                                  # {name: <ext>:<leaf>, file: skill/<name>.md} — never a core-block name
+  risk_rules: []                 # raise-only rubric rules (§5.8); {name, paths|keywords} —
+                                 # a match marks work high-risk, never lowers rigor
 ```
 
 Validated by `validate_artifacts.py --type extension` (field contract + tier
@@ -194,6 +196,7 @@ Normalization map (today's key → decoration record):
 | `contributes.artifacts` | `target: artifact:<ext>:<type>` · `mode: register-type` |
 | `contributes.checklists` | `target: checklist:<name>` · `mode: append-items` |
 | `contributes.templates` | `target: template:<ext>:<name>` · `mode: register` |
+| `contributes.risk_rules` | `target: config:risk-rubric` · `mode: contribute-rule` |
 | `contributes.skill` | `target: persona:*` · `mode: add-knowledge` |
 | `contributes.hooks` | hook records, verbatim |
 
@@ -567,9 +570,22 @@ cannot re-validate `status.yaml`.
   the skill dir; nothing is written to the ext folder at runtime, §4.5 rule 2).
   If an extension needs a field on a core artifact, that is an evidence slot (a
   dormant field core declares), not a template edit.
-- **Config** — `config:risk-rubric` accepts `mode: contribute-rule` (additive,
-  monotone: a contributed rule may only *raise* risk or *add* required gates,
-  never lower or remove; T1). `config:policy` (quality bars, gate
+- **Config** — `contributes.risk_rules` is a list of rubric-shaped rules
+  `{name, paths|keywords}`, each normalizing to a `config:risk-rubric /
+  contribute-rule` decoration (additive, T1). A rule matches exactly like a core
+  rule — any changed path hits a `paths` glob, or the request text hits a
+  `keyword` — and a match marks the work **high-risk**. `risk.py assess` merges
+  the enabled extensions' rules **after** core rules in extension-name order, and
+  a contributed match appears in `matched`/`basis` as `<ext>:<name>`, so the
+  ledger's `risk_basis` shows exactly which extension raised the risk. The shape
+  is **monotone BY CONSTRUCTION**: a rule carries only `name` + matchers, so it
+  can only ADD a high-risk match. Any field that could lower rigor — a gate-set
+  override, a ceremony change, a `graph_fan_in_high` threshold, a risk-level
+  field — is **rejected at manifest validation** (`extensions.py
+  check_manifest`, run by `--type extension`) with a named reason, so
+  monotonicity is enforced by the schema, not by reviewer vigilance. A rule from
+  a **disabled** extension never loads; from a **degraded** one it still applies
+  (static data, no binary to miss). `config:policy` (quality bars, gate
   requirements) has **no sockets** — it is constitution.
 
 ## 6. Scan → enable lifecycle

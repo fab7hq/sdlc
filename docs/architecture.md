@@ -429,8 +429,14 @@ is generated, this is the rationale.
   `.fab7/sdlc/extensions.yaml`).
 
 ### `config:*` — rubrics and policy
-- `config:risk-rubric`: `contribute-rule` (additive, monotone — a contributed
-  rule may only *raise* risk or *add* required gates; T1).
+- `config:risk-rubric`: `contribute-rule` (additive, T1). An extension's
+  `contributes.risk_rules` (rubric-shaped `{name, paths|keywords}`) normalize
+  here; `risk.py assess` merges them after core rules in extension-name order,
+  and a match is recorded as `<ext>:<name>` in `risk_basis`. **Monotone by
+  construction:** the rule shape carries only match inputs, so a contributed rule
+  can only *raise* risk (mark work high-risk) — a gate-set / ceremony / threshold
+  / risk-level field is rejected at manifest validation, never merged. Disabled
+  extensions' rules never load; a degraded extension's still apply (static data).
 - `config:policy` (quality bars, gate requirements): **no sockets** —
   constitution.
 

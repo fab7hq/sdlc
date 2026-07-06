@@ -478,6 +478,16 @@ def normalize_manifest(ext):
         if isinstance(t, dict) and t.get("name"):
             file = f"{{ext}}/{t['file']}" if t.get("file") else None
             deco(f"template:{t['name']}", "register", {"name": t["name"], "file": file})
+    # contributes.risk_rules -> config:risk-rubric / contribute-rule (§5.8, STORY-021).
+    # A rubric-shaped rule {name, paths|keywords}; a MATCH means high risk, the same
+    # semantics as a core rule. The socket is additive + raise-only BY CONSTRUCTION:
+    # the payload carries only match inputs, never a gate-set / ceremony / threshold
+    # / risk-level field, so a contributed rule can only ADD a high-risk match, never
+    # lower rigor (check_risk_rules rejects any other key). The RAW rule is kept as
+    # the payload so validation sees every key; risk.py reads only name/paths/keywords.
+    for rr in contributes.get("risk_rules") or []:
+        if isinstance(rr, dict) and rr.get("name"):
+            deco("config:risk-rubric", "contribute-rule", dict(rr))
     # contributes.skill -> persona:* / add-knowledge (global agent-facing knowledge, §5.4)
     skill = contributes.get("skill")
     if isinstance(skill, str) and skill:
@@ -1171,6 +1181,47 @@ def check_templates(target, payload, ext_name, skill_dir, core_blocks):
     return problems
 
 
+# A contributed rubric rule may carry ONLY these keys (STORY-021 AC2). Anything
+# else — a gate-set override, a ceremony change, a `graph_fan_in_high` threshold,
+# a `risk`/`level` field — could LOWER rigor and is rejected: monotonicity is
+# enforced by the schema, not by reviewer vigilance.
+_RISK_RULE_ALLOWED = {"name", "paths", "keywords"}
+
+
+def check_risk_rules(target, payload):
+    """Statically validate a `contribute-rule` payload (STORY-021 AC2). A
+    contributed rubric rule is RAISE-ONLY by construction: it may carry a non-empty
+    string `name` (provenance `<ext>:<name>`) and at least one matcher — `paths`
+    and/or `keywords`, each a list of non-empty strings. A MATCH means high risk,
+    identical to a core rule; there is no field that can lower a risk level, shrink
+    a gate set, or move a threshold, so a contributed rule can only add ceremony.
+    Any other key is rejected with a named reason. Returns a list of problem
+    strings (empty = legal)."""
+    label = f"risk-rule decoration {target} (mode 'contribute-rule')"
+    if not isinstance(payload, dict):
+        return [f"{label}: rule must be a mapping (§5.8)"]
+    problems = []
+    name = payload.get("name")
+    if not (isinstance(name, str) and name.strip()):
+        problems.append(f"{label}: requires a non-empty string `name` — the provenance shown as "
+                        f"'<ext>:<name>' in risk_basis (§5.8)")
+    extra = sorted(k for k in payload if k not in _RISK_RULE_ALLOWED)
+    if extra:
+        problems.append(f"{label}: forbidden field(s) {extra} — a contributed rule may only RAISE "
+                        f"risk (a match marks work high-risk); gate-set / ceremony / threshold / "
+                        f"risk-level fields could LOWER rigor and are rejected (monotone by schema, "
+                        f"not by reviewer vigilance, §5.8)")
+    if not any(payload.get(k) for k in ("paths", "keywords")):
+        problems.append(f"{label}: requires at least one matcher — `paths` or `keywords` (a rule "
+                        f"that matches nothing raises nothing) (§5.8)")
+    for key in ("paths", "keywords"):
+        v = payload.get(key)
+        if v is not None and not (isinstance(v, list)
+                                  and all(isinstance(x, str) and x.strip() for x in v)):
+            problems.append(f"{label}: `{key}` must be a list of non-empty strings (§5.8)")
+    return problems
+
+
 def check_manifest(obj):
     """Registry-check a whole extension manifest's normalized decorations + hook
     records (FR-3). Returns a list of problem strings (empty = every decoration is
@@ -1189,12 +1240,15 @@ def check_manifest(obj):
         probs = check_decoration(d["target"], d["mode"], tier, rows_by_addr)
         problems.extend(probs)
         # Only inspect the payload shape once the target×mode is itself legal, so a
-        # bad id reports one clear "unknown socket" line, not two. append-items and
-        # register carry payload contracts beyond target×mode (§5.8).
+        # bad id reports one clear "unknown socket" line, not two. append-items,
+        # register, and contribute-rule carry payload contracts beyond target×mode
+        # (§5.8).
         if not probs and d["mode"] == "append-items":
             problems.extend(check_append_items(d["target"], d["payload"]))
         if not probs and d["mode"] == "register":
             problems.extend(check_templates(d["target"], d["payload"], name, skill_dir, core_blocks))
+        if not probs and d["mode"] == "contribute-rule":
+            problems.extend(check_risk_rules(d["target"], d["payload"]))
     for h in norm["hooks"]:
         problems.extend(check_hook_record(name, h))
     return problems
@@ -1471,6 +1525,30 @@ def load(project_root=None, roots=None, persist=True, env=None):
         write_index(report, pr)
     return Resolver(enabled, aliases, slots, evidence_grants,
                     contested_evidence, degraded), report
+
+
+def contributed_risk_rules(project_root=None, env=None, resolver=None):
+    """Enabled extensions' contributed rubric rules (config:risk-rubric /
+    contribute-rule), in extension-name order, as `{ext, name, paths, keywords}`
+    — the raise-only knowledge risk.py merges after core rules (STORY-021 FR-11).
+    A DISABLED extension is never in the enabled set, so its rules never load; a
+    DEGRADED one keeps its rules (static data, no binary to miss — contribute-rule
+    is not in _DORMANT_WHEN_DEGRADED). Read-only: `load(persist=False)` scans but
+    writes nothing. Fail-open — if the extension mechanism is unavailable or errors,
+    risk assessment proceeds on core rules alone rather than crash the risk gate;
+    the no-extension result is then byte-identical to a core-only tree (NFR parity).
+    `resolver` may be injected (tests); otherwise one is loaded."""
+    try:
+        if resolver is None:
+            resolver, _ = load(project_root=project_root, persist=False, env=env)
+        out = []
+        for d in resolver.decorations("config:risk-rubric", "contribute-rule"):
+            p = d.get("payload") or {}
+            out.append({"ext": d["ext"], "name": p.get("name"),
+                        "paths": p.get("paths"), "keywords": p.get("keywords")})
+        return out
+    except Exception:  # noqa: BLE001 - a broken/absent mechanism must not break risk assessment
+        return []
 
 
 # --------------------------------------------------------------------------- #
