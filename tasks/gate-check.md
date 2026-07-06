@@ -31,8 +31,8 @@ Evaluate one gate (`G0_PRECHECK` … `G7_RELEASE`) against its required evidence
 4. For **human-decision** gates (`G7_RELEASE` sign-off, `G_SKILLS_TRUST`, `G_SKILL_EVOLUTION`, and any spend/safety/legal/data/architecture decision), confirm a **human** recorded the decision. Never infer it. Absent sign-off → `blocked`.
    - When a gate is **waived**, append the waiver to `.fab7/sdlc/memory/waivers.yaml` (gate, story, reason, decided_by, decided_at). Then run `python3 scripts/adaptation.py scan --waivers .fab7/sdlc/memory/waivers.yaml --emit`: if it flags a gate waived on 3+ consecutive stories, surface the `adaptation_proposed` question to the human — never change a default silently, and never adapt a human-only gate.
 5. Confirm the evidence is concrete: the `evidence` and `decided_by` fields are non-empty and point at a real artifact, command, or named human.
-6. Record the gate result in the ledger: `decision`, `evidence`, `decided_by`, `decided_at`. **(elicit: true when the decision owner is human)**
-7. If the gate passes, signal the next phase. If it fails, route back to the owning phase or to the named decision owner.
+6. Record the gate result in the ledger: `decision`, `evidence`, `decided_by`, `decided_at`. **(elicit: true when the decision owner is human)** Then emit the lifecycle event — `python3 scripts/events.py emit --event gate:evaluated --subject gate:<GATE_ID> --instance <STORY_ID> --actor <decided_by> --outcome '{"decision":"<decision>"}'`. Emission is best-effort telemetry: a failed emit is logged, never a reason to reverse or re-decide the gate.
+7. If the gate passes, signal the next phase and emit `python3 scripts/events.py emit --event phase:exited --subject phase:<PHASE_JUST_CLEARED> --instance <STORY_ID> --actor <decided_by>` (the exit gate for that phase just cleared). If it fails, route back to the owning phase or to the named decision owner.
 
 ## HALT / Blocking conditions
 

@@ -478,6 +478,24 @@ ts: 2026-07-05T19:20:00Z
 | `story:status-changed` | ledger write (via Ada) | sync bridges |
 | `scan:completed` · `extension:enabled/disabled` | extensions.py | extensions reacting to their own lifecycle |
 
+**Emission (v2, implemented — STORY-017).** `scripts/events.py` carries the
+envelope: `emit(event, subject, instance, actor, outcome)` (CLI `events.py emit
+…`) appends one `{event, subject, instance, actor, outcome, ts}` line and
+rejects any `<core-kind>:<transition>` outside the closed set above — so growing
+the core event set is a code change to `events.py`, never config or a stray
+emit. It shares the append-only `events.jsonl` with the v1 telemetry lines (told
+apart by the `:` in `event`), so `adaptation.py` and the artifact hook's floor
+are unchanged. Emission is **never load-bearing**: a failed emit logs and the
+transition it records still stands. Emitters: `scan:completed` and
+`extension:enabled`/`disabled` fire mechanically from `extensions.py` (each
+persisted scan / enable / disable); `gate:evaluated` (gate-check),
+`phase:entered`/`exited` (route, gate-check), `story:status-changed`
+(update-status), `packet:built`/`result:returned` (Ada, per
+`references/agents.md`) are instructed in the owning procedures;
+`artifact:written` stays with the PostToolUse hook. Dispatching the
+non-artifact events to subscribers is STORY-018 — until then these lines are
+recorded but only the artifact path fans out.
+
 **Hook verbs (closed set):**
 
 | Verb | May do | Polarity |

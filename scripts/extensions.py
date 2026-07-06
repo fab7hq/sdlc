@@ -1275,6 +1275,22 @@ def _emit_check_event(project_root, result):
         return
 
 
+def _emit_envelope(project_root, event, subject, instance, actor, outcome=None):
+    """Best-effort v2 envelope emission for a lifecycle transition (STORY-017,
+    docs/architecture.md §8). Core is the only emitter of the mechanical core
+    events `scan:completed` / `extension:enabled` / `extension:disabled`. NEVER
+    load-bearing — a missing/unwritable log, an absent events module, or a
+    rejected event is swallowed: the transition it records already stands."""
+    pr = os.path.abspath(project_root)
+    if not os.path.isdir(os.path.join(pr, ".fab7/sdlc")):
+        return
+    try:
+        import events as ev  # noqa: PLC0415 - lazy: telemetry is best-effort
+        ev.emit(event, subject, instance, actor, outcome, path=_events_path(pr))
+    except Exception:  # noqa: BLE001 - a telemetry failure never blocks the lifecycle
+        return
+
+
 # --------------------------------------------------------------------------- #
 # Top-level: scan -> enable -> degraded -> aliases -> slots -> resolver
 # --------------------------------------------------------------------------- #
@@ -1310,6 +1326,10 @@ def load(project_root=None, roots=None, persist=True, env=None):
               "unknown_inputs": unknown_evidence_inputs(enabled)}
     if persist:  # index + telemetry are regenerated run state — refresh on every scan
         _emit_degraded_transitions(pr, degraded, enabled)
+        _emit_envelope(pr, "scan:completed", "scan:all",
+                       os.environ.get("FAB7_SDLC_RUN_ID", "adhoc"), "core",
+                       {"enabled": sorted(e["name"] for e in enabled),
+                        "degraded": sorted(degraded)})
         write_index(report, pr)
     return Resolver(enabled, aliases, slots, evidence_grants,
                     contested_evidence, degraded), report
@@ -1460,6 +1480,9 @@ def enable(name, project_root=None, decided_by=None, answers=None, roots=None):
         record_local_trust(pr, name, decided_by)     # AUTHORITATIVE, non-committed (dispatcher reads this)
     save_config(config, pr)
     load(pr, roots=roots, persist=True)   # refresh the generated index to reflect this enable (§5.4)
+    _emit_envelope(pr, "extension:enabled", f"extension:{name}", name,
+                   decided_by or "core",
+                   {"tier": ext.get("tier"), "root_kind": ext.get("root_kind")})
     return ext, results
 
 
@@ -1475,6 +1498,8 @@ def disable(name, project_root=None, roots=None):
     config["enabled"] = [e for e in (config.get("enabled") or []) if e != name]
     save_config(config, pr)
     load(pr, roots=roots, persist=True)   # refresh the generated index to reflect this disable (§5.4)
+    _emit_envelope(pr, "extension:disabled", f"extension:{name}", name, "core",
+                   {"root_kind": ext.get("root_kind")} if ext else None)
     return teardown
 
 

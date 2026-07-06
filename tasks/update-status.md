@@ -26,7 +26,7 @@ Update the one authoritative ledger atomically so live state always reflects rea
 2. Identify the exact entry to change (story id, phase, gate) and the evidence that justifies it. Reject any change with no on-disk evidence.
 3. **Compare-and-swap before writing:** run `python3 scripts/ledger_cas.py check --ledger .fab7/sdlc/status.yaml --expected "<updated_at from step 1>"`. A non-zero exit means another writer changed the ledger since you loaded it — **abort, do not clobber**, and route to `resume` to reconcile. On success, apply the change as a single atomic write with a **new** `updated_at`: status, gate decision, `evidence`, `decided_by`, `decided_at`, and the next action — together, never piecemeal.
 4. Keep live state in the ledger only; do not duplicate it into story files or handoffs (those are supporting artifacts).
-5. Re-run the ledger validator. A non-zero exit means the write is incomplete — fix it before returning, do not leave the ledger invalid.
+5. Re-run the ledger validator. A non-zero exit means the write is incomplete — fix it before returning, do not leave the ledger invalid. When the write changed a story's `status`, emit the lifecycle event — `python3 scripts/events.py emit --event story:status-changed --subject story:<STORY_ID> --instance <STORY_ID> --actor ada --outcome '{"from":"<prev status>","to":"<new status>"}'`. Emission is best-effort telemetry appended AFTER the CAS'd write already succeeded: a failed emit is logged, never a reason to touch the ledger again.
 6. Mark any superseded handoff or stale entry as historical so it cannot be mistaken for current status.
 7. Return the Worker Result Contract noting what changed and the evidence. **(elicit: true when the change records a human-decision gate)**
 

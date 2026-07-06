@@ -46,6 +46,8 @@ stop_conditions:
   - "conditions that require returning blocked instead of guessing"
 ```
 
+When Ada has built a packet, she emits the lifecycle event before spawning the worker: `python3 scripts/events.py emit --event packet:built --subject packet:<assignment_id> --instance <STORY_ID> --actor ada --outcome '{"role":"<role>","phase":"<phase>"}'`. Emission is best-effort telemetry — a failed emit is logged, never a reason to withhold the assignment.
+
 ## Worker Result Contract
 
 Every worker returns this shape in the final message or writes it to the requested artifact path.
@@ -84,6 +86,8 @@ handoff:
   next_phase: "discover | design | plan | build | review | validate | release | learn | none"
   next_action: "concrete next step"
 ```
+
+When Ada ingests a returned worker result, she emits the lifecycle event: `python3 scripts/events.py emit --event result:returned --subject result:<assignment_id> --instance <STORY_ID> --actor <role> --outcome '{"status":"<completed|blocked|partial>"}'`. Emission is best-effort telemetry — a failed emit is logged, never a reason to reject or re-run the result.
 
 ## Role Registry
 

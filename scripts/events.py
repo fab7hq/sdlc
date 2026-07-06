@@ -11,14 +11,24 @@ Two guarantees make it trustworthy:
   * required keys are validated per event type before the write, so a malformed
     event fails loudly at the source instead of poisoning later aggregation.
 
-Emission is instructed in the task files (route, gate-check, update-status,
-HALT), but the M1.2 PostToolUse hook also appends a `gate` event whenever the
-validator runs — a harness-guaranteed floor under the model-followed events.
+Two line shapes share this one log (docs/architecture.md §8):
+  * legacy telemetry — a bare `event` type (`gate`, `route`, `halt`, …) with
+    per-type required keys (below); the quantitative substrate above.
+  * the v2 envelope — `{event, subject, instance, actor, outcome, ts}` where
+    `event` is a `<kind>:<transition>` from the closed v1 core set (or an
+    `<ext>:*` namespaced event). Core is the only emitter of core events.
+They are told apart by the `:` in `event`, so both coexist without breaking the
+legacy consumers (adaptation.py, the artifact hook's floor). Emission is
+instructed in the task files (route, gate-check, update-status, HALT) and the
+mechanical lifecycle (extensions.py scan/enable/disable); the M1.2 PostToolUse
+hook also appends the harness-guaranteed floor whenever the validator runs.
 
 Usage:
     events.py append --event gate --story STORY-001 --gate G4_REVIEW --result pass
     events.py append --json '{"event":"route","phase":"design","persona":"paul"}'
     echo '{...}' | events.py append --json -
+    events.py emit --event gate:evaluated --subject gate:G2_SCOPE \
+                   --instance STORY-017 --actor ada --outcome '{"decision":"pass"}'
     events.py query --event gate --result blocked
     events.py query --story STORY-001 --since 2026-07-01
 """
@@ -51,6 +61,35 @@ REQUIRED = {
 GATE_RESULTS = {"pass", "blocked", "not-run"}
 DEGRADED_STATES = {"degraded", "ok"}
 
+# --------------------------------------------------------------------------- #
+# v2 event envelope (docs/architecture.md §8). Core is the only emitter of core
+# events; extensions emit only <ext>:* (§4.2). The v1 telemetry lines above and
+# the v2 envelope lines share this one append-only log and this one
+# validate()/append() path — they are told apart by whether `event` carries a
+# `:` (an envelope `<kind>:<transition>`) or is a bare legacy type. The two
+# shapes coexist so adaptation.py and the artifact hook's floor never break.
+# --------------------------------------------------------------------------- #
+# The closed v1 core event set — the whole injection surface. GROWING THIS IS A
+# CORE CHANGE BY CONSTRUCTION: a <core-kind>:<unknown-transition> pair is rejected
+# at the source, so a new core event can only appear by editing this set.
+V2_CORE_EVENTS = {
+    "phase:entered", "phase:exited",
+    "gate:evaluated",
+    "artifact:written",
+    "packet:built", "result:returned",
+    "story:status-changed",
+    "scan:completed",
+    "extension:enabled", "extension:disabled",
+}
+# The kinds core owns. A `<kind>:<transition>` whose kind is one of these MUST be
+# in V2_CORE_EVENTS; any other kind is read as an <ext>:* namespaced event (§4.2)
+# and validated for envelope shape only (events.py can't enumerate extension
+# names, and doing so would couple this zero-dep module to the extension layer).
+CORE_EVENT_KINDS = {k.split(":", 1)[0] for k in V2_CORE_EVENTS}
+# Envelope identity keys that must be present + non-empty. `ts` is auto-stamped;
+# `outcome` is optional but shape-checked (a mapping or string) when present.
+ENVELOPE_KEYS = ("subject", "instance", "actor")
+
 
 def default_log_path(start=None):
     """Locate .fab7/sdlc/events.jsonl by walking up from `start` (or cwd).
@@ -81,14 +120,39 @@ def _is_empty(v):
     return False
 
 
+def _validate_envelope(event, etype):
+    """Validate a v2 envelope event (docs/architecture.md §8). A core-kind event
+    must be in the closed v1 set; any other kind is read as an <ext>:* namespaced
+    event (§4.2) and only shape-checked. Growing the core set is a core change:
+    a <core-kind>:<unknown-transition> pair is rejected right here."""
+    problems = []
+    kind = etype.split(":", 1)[0]
+    if kind in CORE_EVENT_KINDS and etype not in V2_CORE_EVENTS:
+        problems.append(
+            f"unknown core event: {etype!r} — not in the closed v1 set "
+            f"{sorted(V2_CORE_EVENTS)} (growing the core event set is a core change)")
+        return problems
+    for key in ENVELOPE_KEYS:
+        if _is_empty(event.get(key)):
+            problems.append(f"{etype}: missing required envelope key {key!r}")
+    outcome = event.get("outcome")
+    if outcome is not None and not isinstance(outcome, (dict, str)):
+        problems.append(f"{etype}: outcome must be a mapping or string "
+                        f"(got {type(outcome).__name__})")
+    return problems
+
+
 def validate(event):
-    """Return a list of problems (empty == valid)."""
+    """Return a list of problems (empty == valid). A `<kind>:<transition>` event
+    is validated as a v2 envelope (§8); a bare type is a legacy telemetry line."""
     problems = []
     if not isinstance(event, dict):
         return ["event must be a JSON object"]
     etype = event.get("event")
     if _is_empty(etype):
         return ["missing required key: event"]
+    if isinstance(etype, str) and ":" in etype:
+        return _validate_envelope(event, etype)
     if etype not in REQUIRED:
         problems.append(f"unknown event type: {etype!r} (known: {sorted(REQUIRED)})")
         return problems
@@ -120,6 +184,18 @@ def append(event, path=None):
     finally:
         os.close(fd)
     return event
+
+
+def emit(event, subject, instance, actor, outcome=None, path=None):
+    """Append one v2 envelope event (docs/architecture.md §8):
+    `{event, subject, instance, actor, outcome, ts}`. Thin wrapper over append()
+    — raises ValueError on an unknown core event or a missing envelope key. The
+    caller decides whether emission is best-effort (wrap and swallow) or not;
+    emission is never load-bearing for the transition it records."""
+    rec = {"event": event, "subject": subject, "instance": instance, "actor": actor}
+    if outcome is not None:
+        rec["outcome"] = outcome
+    return append(rec, path=path)
 
 
 def read_all(path=None):
@@ -186,6 +262,29 @@ def _cmd_append(args):
     return 0
 
 
+def _cmd_emit(args):
+    outcome = None
+    if args.outcome_set:
+        outcome = {}
+        for kv in args.outcome_set:
+            k, _, v = kv.partition("=")
+            outcome[k] = v
+    elif args.outcome is not None:
+        try:                                     # accept a JSON object; else keep the raw string
+            parsed = json.loads(args.outcome)
+            outcome = parsed if isinstance(parsed, dict) else args.outcome
+        except ValueError:
+            outcome = args.outcome
+    try:
+        written = emit(args.event, args.subject, args.instance, args.actor,
+                       outcome, path=args.path)
+    except ValueError as exc:
+        print(f"error: invalid event: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(written, sort_keys=True))
+    return 0
+
+
 def _cmd_query(args):
     rows = query(path=args.path, since=args.since, event=args.event,
                  gate=args.gate, story=args.story, result=args.result)
@@ -212,6 +311,17 @@ def main(argv=None):
     a.add_argument("--from", dest="from_"); a.add_argument("--to")
     a.add_argument("--set", action="append", help="extra key=value (repeatable)")
     a.set_defaults(fn=_cmd_append)
+
+    em = sub.add_parser("emit", help="append one v2 envelope event (§8)")
+    em.add_argument("--event", required=True,
+                    help="<kind>:<transition>, e.g. gate:evaluated (closed core set) or <ext>:*")
+    em.add_argument("--subject", required=True, help="component address, e.g. gate:G2_SCOPE")
+    em.add_argument("--instance", required=True, help="which run/story/artifact, e.g. STORY-017")
+    em.add_argument("--actor", required=True, help="who drove the transition, e.g. ada")
+    em.add_argument("--outcome", help="outcome as a string, or a JSON object if it parses")
+    em.add_argument("--outcome-set", action="append", metavar="k=v",
+                    help="build the outcome mapping key by key (repeatable; overrides --outcome)")
+    em.set_defaults(fn=_cmd_emit)
 
     q = sub.add_parser("query", help="filter and print events")
     q.add_argument("--since"); q.add_argument("--event"); q.add_argument("--gate")
