@@ -373,8 +373,11 @@ is generated, this is the rationale.
   recorded` (pass/fail per item).
 - **Sockets:** `append-items` (additive, T0, provenance-tagged
   `[from <ext>]` in the resolved checklist and its record — a reviewer always
-  sees which rigor came from where). Removal or reordering of core items:
-  never.
+  sees which rigor came from where). Items append after the core floor in
+  extension-name order; a failed appended item blocks the gate like a core one
+  (monotone). Removal or reordering of core items: never. `append-items` is
+  knowledge, not execution, so it stays LIVE under degradation (not in the
+  dormant set).
 
 ### `template:*` — artifact shapes
 - **Definition:** named blocks in `references/templates.md` (core) or an

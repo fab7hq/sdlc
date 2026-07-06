@@ -1043,6 +1043,37 @@ def check_hook_record(name, h):
     return problems
 
 
+def check_append_items(target, payload):
+    """Statically validate an `append-items` payload shape (STORY-019 AC5).
+    `items` must be a NON-EMPTY list; each item is either a non-empty string, or a
+    mapping with a non-empty string `item` and an optional string `evidence` hint
+    (the two forms `execute-checklist` renders). Returns a list of problem strings
+    (empty = legal). An empty or malformed list is a manifest error, never a silent
+    no-op: an extension declaring a checklist contribution must actually add rigor."""
+    items = payload.get("items") if isinstance(payload, dict) else None
+    label = f"checklist decoration {target} (mode 'append-items')"
+    if not isinstance(items, list) or not items:
+        return [f"{label}: `items` must be a non-empty list of strings "
+                f"(or {{item, evidence}} mappings) (§5.8)"]
+    problems = []
+    for i, it in enumerate(items):
+        if isinstance(it, str):
+            if not it.strip():
+                problems.append(f"{label}: item {i} is an empty string (§5.8)")
+        elif isinstance(it, dict):
+            text = it.get("item")
+            if not (isinstance(text, str) and text.strip()):
+                problems.append(f"{label}: item {i} mapping requires a non-empty "
+                                f"string `item` (§5.8)")
+            ev = it.get("evidence")
+            if ev is not None and not isinstance(ev, str):
+                problems.append(f"{label}: item {i} `evidence` hint must be a string (§5.8)")
+        else:
+            problems.append(f"{label}: item {i} must be a string or a mapping with "
+                            f"`item`/`evidence` (§5.8)")
+    return problems
+
+
 def check_manifest(obj):
     """Registry-check a whole extension manifest's normalized decorations + hook
     records (FR-3). Returns a list of problem strings (empty = every decoration is
@@ -1056,7 +1087,12 @@ def check_manifest(obj):
     rows_by_addr = {r["address"]: r["modes"] for r in points_rows()}
     problems = []
     for d in norm["decorations"]:
-        problems.extend(check_decoration(d["target"], d["mode"], tier, rows_by_addr))
+        probs = check_decoration(d["target"], d["mode"], tier, rows_by_addr)
+        problems.extend(probs)
+        # Only inspect the payload shape once the target×mode is itself legal, so
+        # a bad checklist id reports one clear "unknown socket" line, not two.
+        if not probs and d["mode"] == "append-items":
+            problems.extend(check_append_items(d["target"], d["payload"]))
     for h in norm["hooks"]:
         problems.extend(check_hook_record(name, h))
     return problems

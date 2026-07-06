@@ -533,10 +533,20 @@ cannot re-validate `status.yaml`.
 
 ### 5.8 Checklist items, templates & config rules
 
-- **Checklists** — `mode: append-items` (additive, T0). Every appended item is
-  provenance-tagged `[from <ext>]` in the resolved checklist and in its
-  execution record, so a reviewer always sees which rigor came from where.
-  Removal or reordering of core items: never.
+- **Checklists** — `mode: append-items` (additive, T0). `tasks/execute-checklist`
+  resolves the enabled items for the named checklist
+  (`extensions.py decorations --target checklist:<name> --mode append-items`) and
+  appends them **after** all core items, in extension-name order. Every appended
+  item is provenance-tagged `[from <ext>]` in the resolved checklist and in its
+  execution record, so a reviewer always sees which rigor came from where; a
+  failed appended item blocks the gate exactly like a core one (monotone — items
+  only tighten). Removal or reordering of core items: never. The `items` payload
+  is statically validated (`extensions.py` `check_manifest`): a **non-empty list**
+  of strings, or `{item, evidence}` mappings — an empty or malformed list fails
+  `--type extension`, so a checklist contribution that adds no rigor is a manifest
+  error, not a silent no-op. A **degraded** extension's checklist items are still
+  appended: a checklist item is knowledge, not execution, so `append-items` never
+  goes dormant (unlike `strengthen`/`fill`/`provide`, §7).
 - **Templates** — extensions `register` their **own namespaced templates**
   (`<ext>:<name>`, shipped in the extension's skill dir). **No fragment
   injection into core templates**: core templates back core validators, and a
