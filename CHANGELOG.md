@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+### Component model v2 — one primitive, one injection surface (2026-07-07)
+
+The extension system moved from seven special-cased contribution points to a
+single generic model: **decoration** (anything that shapes an outcome, composed
+at scan time under a declared algebra) and **hooks** (bounded reactions to
+lifecycle events). Delivered across six epics (M1→M6); every socket the
+architecture declares is now enumerable, validatable, and enforced, and the
+design docs (`docs/architecture.md`, `docs/extensions.md`) carry no stale
+"(v2) / not-yet-implemented" markers — they are the acceptance criteria again.
+
+- **M1 sockets** — `extensions.py points` emits the machine-readable socket
+  registry (kind:id, modes, exclusivity, polarity, min-tier, arity); manifest
+  sugar keys compile to decoration/hook records queried by one generic
+  `decorations --target <kind>:<id>`; illegal target×mode / trust-tier /
+  `<ext>:`-target decorations are rejected at enable time; single-arity
+  evidence slots (`blast-radius`) contest-to-nobody with a materialized grant;
+  a tool-less extension degrades visibly instead of failing.
+- **M2 events** — an event envelope in `events.py` and the full v1 emission set
+  (`scan:completed`, `extension:enabled/disabled`, `gate:evaluated`,
+  `phase:entered/exited`, `story:status-changed`, `packet:built`,
+  `result:returned`); a shared dispatcher serves every event with per-record
+  `budget_ms`; strengthening-check crashes block their gate (fail-closed) while
+  reaction hooks never block a write (fail-open). `annotate`/`propose` verbs are
+  reserved in schema; their execution lands with the first bridge extension.
+- **M3 socket-fill** — checklist `append-items` (provenance-tagged `[from
+  <ext>]`), namespaced `<ext>:<name>` templates (no core shadowing), and
+  `config:risk-rubric` `contribute-rule` (raise-only, provenance in
+  `risk_basis`) are all consumed by core, not just declared.
+- **M4 one-idiom** — core prose consults extensions through exactly one sentence
+  shape (`apply the enabled decorations for <target>`), CI-guarded against the
+  legacy incantations; Scout's skills manifest speaks component addresses.
+- **M5 devkit** — `extensions.py conform` runs L0–L4 as one entry point;
+  `extend scaffold <name>` emits a pre-wired provider or citizen extension; both
+  bundled extensions (`code-graph`, `skills-discover`) pass conformance L0–L4 in
+  CI unmodified in behavior — the acceptance test that v2 changed wording, not
+  behavior.
+- **M6 hardening** — the context-budget question became a cap + a measurement
+  (`INDEX_LINE_CAP` enforced at generation + a fat-roster routing eval), and the
+  docs truth-up removed every v2 marker against its shipping story.
+- The v1 per-capability query CLI forms (`resolve --slot`,
+  `strengthens --gate/--input`) were **removed outright** — no deprecation shim
+  (pre-1.0, straight to v2). Manifest sugar keys are the authoring API and are
+  unchanged.
+
 ### Codex & Cursor parity with Claude Code
 - The installer now generates each ecosystem's NATIVE integration from the one
   canonical registry (`agents/subagents.yaml`), so Codex and Cursor get the same

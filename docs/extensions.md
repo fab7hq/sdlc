@@ -2,7 +2,10 @@
 
 Status: **mechanism v1 shipped** (scanner/resolver, capability slots, gate
 strengthening, materialized aliases, generated index, setup/teardown —
-`scripts/extensions.py`) · **component model v2: design draft** · Owner: brian
+`scripts/extensions.py`) · **component model v2 shipped** (epics M1–M6:
+sockets, events, socket-fill, one-idiom, devkit, hardening). Deferred by
+design: `annotate`/`propose` verb *execution* and the event-set freeze (both
+land with the first bridge, `plan-sync`), new personas (v2-open). · Owner: brian
 Companion doc: [`docs/architecture.md`](architecture.md) — **core** in depth:
 the component model, decoration algebra, points registry, component catalog,
 events, and enforcement hooks. This doc describes the **extension system**
@@ -41,6 +44,10 @@ listers) are REMOVED, not kept as aliases; the one generic query
 deprecation shim, warning, or grace path. Manifest sugar keys
 (`contributes.*`/`provides`/`strengthens:`) are the authoring API and are
 untouched — the removal is of query spellings, never a capability (STORY-027).
+Decided (brian, 2026-07-07): **conformance L4 (evals) is mandatory for the
+bundled root** — the retrofit added real hermetic `evals/` to both bundled
+extensions and the CI `conform` step is blocking; third-party stays
+optional-but-expected (§12; STORY-024/STORY-026).
 
 ---
 
@@ -50,9 +57,9 @@ Core ships **only the constitution and the composition mechanism**:
 
 - **Constitution** — lifecycle + personas, gate ladder, artifacts + validator,
   enforcement hooks, memory tiers, telemetry, trust gates, retro enforcement,
-  and (v2) the decoration algebra in §5.0.
+  and the decoration algebra in §5.0.
 - **Mechanism** — the extension scanner/loader, manifest contract, adapter
-  overlay (`gen.py`), the trust ladder, and (v2) the points registry + event
+  overlay (`gen.py`), the trust ladder, and the points registry + event
   dispatcher.
 
 Everything else — including our own code graph and the find-skills binding — is
@@ -764,30 +771,44 @@ Resolved by the v2 component model (leans, this revision):
   with an `<ext>:` prefix is rejected (§4.2); revisit with cross-extension
   dependencies (item 3).
 
-Still open:
+Resolved during the v2 build (dispositions match the ledger):
 
-1. **New personas from extensions**: defer to v2 (lean).
-2. **Context budget**: ~~how many enabled extensions before routing/eval quality
-   degrades~~ — **resolved (STORY-028, 2026-07-07)**. The index line is
-   hard-capped at generation (`INDEX_LINE_CAP`, §5.4) and a fat-roster eval
-   (`evals/` case 14, N = 24) measures the deterministic routing property:
-   within cap + every extension distinguishable. Measured result: 24 rows,
-   every line at or under 120 chars, 24/24 distinguishable, so the roster fits a
-   bounded budget with routing identity intact. **Reopen signal:** a realistic
-   roster whose routing quality measurably degrades under the cap (a `--mode
-   live` classification miss the static check can't see) — that reopens the
-   design question rather than tuning the cap silently.
-3. **Cross-extension dependencies** (`plan-sync` reading `code-graph`
-   output?): disallowed in v1 (lean) — revisit with real demand.
-4. **Extension eval/test integration in core CI**: matrix over `ext/*/tests`
-   (lean) vs separate pipelines.
-5. **Migration visibility**: extraction removes flat commands like
-   `/fab7-sdlc:explore` from default installs unless bundled+default-enabled —
-   bundling both reference extensions (done) makes the extraction invisible to
-   users while still proving the mechanism.
-6. **Event-set sufficiency**: is the §5.5 v1 event set enough for a real
-   bridge? Validate with `plan-sync` before freezing; additions to the closed
-   set are core changes.
+- **Context budget** (was open item): **resolved — STORY-028 (2026-07-07)**.
+  The index line is hard-capped at generation (`INDEX_LINE_CAP`, §5.4) and a
+  fat-roster eval (`evals/` case 14, N = 24) measures the deterministic routing
+  property: within cap + every extension distinguishable. Measured result: 24
+  rows, every line at or under 120 chars, 24/24 distinguishable. **Reopen
+  signal:** a realistic roster whose routing quality measurably degrades under
+  the cap (a `--mode live` classification miss the static check can't see) —
+  that reopens the design question rather than tuning the cap silently.
+- **Extension eval/test integration in core CI** (was open item): **resolved —
+  the matrix lean shipped**. `conform` runs L0–L4 (evals = L4) per bundled
+  extension as a blocking CI step (STORY-024/STORY-026); `ext/*/tests` run in
+  the same matrix, not a separate pipeline.
+- **Migration visibility** (was open item): **resolved** — both reference
+  extensions are bundled + default-enabled, so extraction stays invisible to
+  users while still proving the mechanism.
+- **Per-contribution `requires_tools` + contested×degraded** (FOLLOWUP-EXT-10 /
+  EXT-11): **closed — STORY-027**. `requires_tools[].contributions` scopes
+  degradation per target, and a contested single-arity slot with a degraded
+  contender stays contested (the contest is computed from declarations, not
+  availability; §5.6).
+- **Persona-less command target** (FOLLOWUP-EXT-9): **moot** — persona is
+  already a required command field, so a persona-less command already fails the
+  field contract (STORY-013).
+
+Still open (each names the dependency that unblocks it):
+
+1. **New personas from extensions**: deferred — **v2-open by design** (§5.3).
+   Both reference extensions attach to existing personas (Scout/Ada), so no
+   bundled consumer forces the new-persona UX yet; unblocks when an extension
+   genuinely needs a role core doesn't have.
+2. **Cross-extension dependencies** (`plan-sync` reading `code-graph`
+   output?): disallowed in v1; **blocked on a real cross-ext demand** — the
+   first bridge that needs another extension's output (candidate: `plan-sync`).
+3. **Event-set sufficiency**: is the §5.5 v1 event set enough for a real
+   bridge? **Blocked on `plan-sync`** — validate before freezing the closed
+   set; additions to it are core changes.
 
 ## 11. Build order
 
@@ -804,13 +825,18 @@ v2 (the normalization, in order — each step is independently shippable):
 
 4. **Points registry** — `extensions.py points`, generated from existing
    files; pure derivation, zero behavior change, and everything after
-   validates against it.
+   validates against it. ✅ (STORY-011)
 5. **Manifest normalization** — compile the sugar keys into decoration/hook
-   records; add `decorations --target`; keep v1 queries as aliases; converge
-   core task prose on the one idiom (§5.6).
+   records; add `decorations --target`; validate every decoration against the
+   registry; converge core task prose on the one idiom (§5.6). ✅ (STORY-012
+   normalization + `decorations --target`, STORY-013 registry-checked
+   validation, STORY-022 the prose sweep). The v1 per-capability query forms
+   shipped first as parity aliases, then were **removed outright** — no shim
+   (STORY-027, the 2026-07-07 Decided line).
 6. **Dispatcher v1** — event envelope + `validate`/`enqueue` verbs inside the
-   artifact hook (the seed exists); `annotate`/`propose` land with the first
-   consumer.
+   artifact hook. ✅ (STORY-017 envelope + full v1 emission set, STORY-018
+   dispatch-on-emit across the event set); `annotate`/`propose` stay reserved
+   and land with the first consumer.
 7. **Scout vocabulary unification** — skills-manifest `decorates:` values
    are component addresses (§5.4), validated against the points registry;
    vocabulary change only. ✅ (STORY-023)
@@ -822,7 +848,7 @@ v2 (the normalization, in order — each step is independently shippable):
 Then the new reference extensions: **`plan-sync`** (first hook consumer, and
 the test of open question 6), then **`ui-mock`**.
 
-## 12. Extension developer contract — templates & conformance (v2)
+## 12. Extension developer contract — templates & conformance
 
 ### Package layout
 

@@ -1,11 +1,13 @@
 # Fab7 SDLC Core Architecture
 
-Status: describes core as shipped (mechanism v1) plus the **component model
-v2**, now largely implemented — §6 decoration algebra, §7 points registry, and
-§8 events + dispatch are shipped (see each section's own note), and the points
-registry (schema v2) now enumerates the `template:*`/`phase:*`/`command:*`
-sockets (§7, closes FOLLOWUP-EXT-8). Still deferred: the `annotate`/`propose`
-hook verbs (execution lands with the first bridge extension). · Owner: brian
+Status: describes core as shipped — **mechanism v1** plus the **component
+model v2** (epics M1–M6, all done): §6 decoration algebra, §7 points registry
+(schema v2, enumerating the `template:*`/`phase:*`/`command:*` sockets — closes
+FOLLOWUP-EXT-8), and §8 events + dispatch are all implemented (see each
+section's own note). Deferred by design, each waiting on its trigger: the
+`annotate`/`propose` hook-verb *execution* and the event-set freeze (both land
+with the first bridge extension, `plan-sync`), and new personas from extensions
+(v2-open). · Owner: brian
 Companion doc: [`docs/extensions.md`](extensions.md) — the extension system
 (manifest, scan roots, naming, trust, developer contract). This doc describes
 **core**: what it is made of, how each component is structured, its lifecycle,
@@ -24,7 +26,7 @@ two things:
   tiers, telemetry, the human trust gates, retro enforcement, and the
   decoration algebra (§6).
 - **Mechanism** — the extension scanner/loader and resolver, the manifest
-  contract, the adapter generator (`gen.py`), the trust ladder, and (v2) the
+  contract, the adapter generator (`gen.py`), the trust ladder, and the
   points registry + event dispatcher.
 
 Everything else is **userland**: an extension loaded through the mechanism.
@@ -207,7 +209,7 @@ applied only after `G_SKILL_EVOLUTION` human sign-off. Incidents run the same
 loop through gate-escape analysis: name the gate that should have caught it
 and the specific invariant/test/check that closes the gap.
 
-## 6. The component model (v2)
+## 6. The component model
 
 Everything in §3–§5 is made of **components**, and every component follows one
 contract:
@@ -483,7 +485,7 @@ components, each declaring what may be added to it and announcing what
 happened to it — an extension is a list of additions and reactions, validated
 against those declarations.**
 
-## 8. Events & dispatch (v2)
+## 8. Events & dispatch
 
 Core is the only event emitter. Events are `<kind>:<transition>` with one
 envelope:
