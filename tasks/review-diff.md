@@ -16,7 +16,7 @@ If the runtime exposes the `code-review` skill, invoke it as the engine over the
 ## Inputs
 
 - The diff under review (and only the diff)
-- Optional: if an enabled extension contributes a blast-radius command (`python3 scripts/extensions.py strengthens --input blast-radius` lists it, `{ext}` already expanded), it names the callers a change ripples into — read those call sites as review evidence (still reasoning from code, not builder narrative)
+- Optional: if an enabled extension contributes a blast-radius command (apply the enabled decorations for `evidence:blast-radius`: `python3 scripts/extensions.py decorations --target evidence:blast-radius` lists it, `{ext}` already expanded), it names the callers a change ripples into — read those call sites as review evidence (still reasoning from code, not builder narrative)
 - The review `id` and the story/run it belongs to
 - The risk classification and the finding-classification rules
 

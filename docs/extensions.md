@@ -517,7 +517,15 @@ python3 scripts/extensions.py run-checks --gate G2_SCOPE --sub a=<scopeA> --sub 
 The converged idiom for core task prose is one sentence shape: *"apply the
 enabled decorations for `<target>`: `python3 scripts/extensions.py
 decorations --target <target>`"* — replacing the three different incantations
-core tasks used in v1.
+core tasks used in v1, and now **CI-enforced**: `tests/test_sealed_core.py`
+bans `resolve --slot` / `strengthens --gate` / `strengthens --input` from core
+prose (tasks/, SKILL.md, references/, checklists/); they remain in `scripts/`
+as thin aliases. For an exclusive slot whose consumer must *run* the provider's
+commands (e.g. `discovery-provider`), the idiom is two targets: apply the slot
+decorations to name the sole filler (empty, or two-plus filling it — contested —
+means **no usable provider**, the documented degraded path), then apply that
+owner's `add-command` decorations (`decorations --target persona:<key> --mode
+add-command --ext <owner>`) for the commands to run.
 
 A slot two enabled extensions both fill is **contested** and granted to
 nobody — same rule as a contested alias (§4.3) — and surfaced in the scan report;

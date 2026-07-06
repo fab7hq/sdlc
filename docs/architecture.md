@@ -348,9 +348,15 @@ is generated, this is the rationale.
   splicing extension steps into core procedures is where monotonicity would
   die. Extensions influence tasks only through the sockets tasks already
   consume: slots, evidence, strengthening, knowledge.
-- **The one idiom (v2):** every core task that touches extensions uses
-  exactly one sentence shape — *"apply the enabled decorations for
-  `<target>`: `python3 scripts/extensions.py decorations --target <target>`"*.
+- **The one idiom (shipped, CI-enforced):** every core task that touches
+  extensions uses exactly one sentence shape — *"apply the enabled decorations
+  for `<target>`: `python3 scripts/extensions.py decorations --target
+  <target>`"*. The v1 incantations (`resolve --slot`, `strengthens
+  --gate/--input`) are banned from core prose by `tests/test_sealed_core.py`
+  (they remain in `scripts/` as thin aliases). An exclusive slot whose consumer
+  must *run* the provider's commands (e.g. `discovery-provider`) applies the
+  slot decorations for the owner, then the owner's `add-command` decorations for
+  the commands — still the one idiom, two targets.
 
 ### `gate:*` — the ladder + human gates
 - **Definition:** SKILL.md gate table + `config/policy.yaml` (risk → required

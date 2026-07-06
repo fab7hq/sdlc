@@ -1,13 +1,25 @@
 """STORY-010 — sealed-core sweep: core surfaces name no bundled extension, and
 every strengthening/provider capability stays reachable via slot resolution.
+STORY-022 — the one-idiom sweep: core prose consults extensions through exactly
+one CLI shape (`decorations --target <kind>:<id>`); the v1 incantations
+(`resolve --slot`, `strengthens --gate`, `strengthens --input`) are banned from
+core prose so a legacy form can never creep back into a task file.
 
-Two guards:
-  * TestSealedCoreGrepInvariant (AC5) — a bundled extension can be renamed,
-    replaced, or dropped without touching a core file. Any regression that
-    re-hardcodes a member name (or the old find-skills binding tokens) into a
-    core surface fails CI, not review.
-  * TestCapabilityWiringNoRegression (AC6) — the real bundled manifests fill the
-    slots core prose now asks for, so the sweep changed wording, not behavior.
+Guards:
+  * TestSealedCoreGrepInvariant (STORY-010 AC5) — a bundled extension can be
+    renamed, replaced, or dropped without touching a core file. Any regression
+    that re-hardcodes a member name (or the old find-skills binding tokens) into
+    a core surface fails CI, not review.
+  * TestOneIdiomGuard (STORY-022 AC3) — the three v1 incantation strings are
+    banned from core PROSE surfaces (tasks/, SKILL.md, references/, checklists/).
+    scripts/ (the aliases' implementation), tests/, docs/, ext/, and generated/
+    state trees are exempt by design — the aliases keep working, only prose
+    converges. `run-checks --gate` is the strengthening RUNNER, not a banned
+    lookup, and survives (the ban strings carry their `resolve`/`strengthens`
+    subcommand, so `run-checks --gate` never matches).
+  * TestCapabilityWiringNoRegression (STORY-010 AC6 / STORY-022 AC5) — the real
+    bundled manifests fill the slots core prose now asks for, expressed through
+    the `decorations(...)` idiom, so the sweep changed wording, not behavior.
 """
 import os
 import unittest
@@ -63,6 +75,53 @@ def _core_surface_paths():
     return paths
 
 
+# --------------------------------------------------------------------------- #
+# STORY-022 one-idiom guard. Core PROSE consults extensions through exactly one
+# CLI shape; these v1 forms are banned from prose. Each string carries its
+# subcommand, so `run-checks --gate` (the strengthening runner, §6) is NOT
+# matched by `strengthens --gate`. Scanned prose surfaces are exactly the four
+# AC3 names below; scripts/ (where the aliases live), tests/, docs/, ext/, and
+# state trees are exempt by design.
+# --------------------------------------------------------------------------- #
+LEGACY_INCANTATIONS = ["resolve --slot", "strengthens --gate", "strengthens --input"]
+PROSE_FILES = ["SKILL.md"]
+PROSE_DIRS = ["tasks", "references", "checklists"]
+
+
+def _prose_surface_paths():
+    paths = []
+    for rel in PROSE_FILES:
+        p = os.path.join(ROOT, rel)
+        if os.path.isfile(p):
+            paths.append(p)
+    for d in PROSE_DIRS:
+        base = os.path.join(ROOT, d)
+        for dirpath, _dirs, files in os.walk(base):
+            for f in files:
+                if f.endswith(".md"):
+                    paths.append(os.path.join(dirpath, f))
+    return paths
+
+
+class TestOneIdiomGuard(unittest.TestCase):
+    def test_no_legacy_incantation_in_core_prose(self):
+        surfaces = _prose_surface_paths()
+        self.assertTrue(surfaces, "prose surface discovery found no files")
+        offenders = []
+        for path in surfaces:
+            with open(path, encoding="utf-8") as fh:
+                for lineno, line in enumerate(fh, 1):
+                    for tok in LEGACY_INCANTATIONS:
+                        if tok in line:
+                            rel = os.path.relpath(path, ROOT)
+                            offenders.append(f"{rel}:{lineno}: uses {tok!r}: {line.strip()}")
+        self.assertEqual(
+            offenders, [],
+            "core prose uses a v1 incantation instead of the one idiom "
+            "(STORY-022 AC3 — `decorations --target <kind>:<id>`):\n" + "\n".join(offenders),
+        )
+
+
 class TestSealedCoreGrepInvariant(unittest.TestCase):
     def test_no_bundled_extension_name_in_core(self):
         tokens = _bundled_names() + BINDING_TOKENS
@@ -97,29 +156,36 @@ class TestCapabilityWiringNoRegression(unittest.TestCase):
         return ext.Resolver(enabled, aliases, slots), slots, contested
 
     def test_discovery_provider_slot_is_filled(self):
-        # discover-skills / decorate-roles ask for `resolve --slot discovery-provider`
+        # discover-skills / decorate-roles now apply the enabled decorations for
+        # slot:discovery-provider (exactly one filler == the provider), then read
+        # its commands from the add-command decorations (STORY-022 two-call form).
         resolver, slots, contested = self._bundled_resolver()
         self.assertEqual(slots.get("discovery-provider"), "skills-discover")
         self.assertNotIn("discovery-provider", [s for s, _ in contested])
-        r = resolver.resolve_slot("discovery-provider")
-        self.assertIsNotNone(r)
-        self.assertEqual(r["ext"], "skills-discover")
-        self.assertTrue(any(c["command"] == "find-skills" for c in r["commands"]))
+        fillers = resolver.decorations("slot:discovery-provider", mode="fill")
+        self.assertEqual([d["ext"] for d in fillers], ["skills-discover"])  # sole provider
+        owner = fillers[0]["ext"]
+        cmds = resolver.decorations(mode="add-command", ext=owner)
+        self.assertTrue(any(c["payload"]["command"] == "find-skills" for c in cmds))
 
     def test_g2_scope_strengthening_reachable(self):
-        # gate-check / slice-stories ask for `strengthens --gate G2_SCOPE`
+        # gate-check / slice-stories now apply the enabled decorations for
+        # gate:G2_SCOPE (--mode strengthen)
         resolver, _, _ = self._bundled_resolver()
-        checks = resolver.strengthens_for_gate("G2_SCOPE")
-        self.assertTrue(checks, "G2_SCOPE strengthening must stay reachable via slot resolution")
-        self.assertTrue(all("{ext}" not in c["check"] for c in checks))
+        checks = resolver.decorations("gate:G2_SCOPE", mode="strengthen")
+        self.assertTrue(checks, "G2_SCOPE strengthening must stay reachable via the idiom")
+        self.assertTrue(all("{ext}" not in c["payload"]["check"] for c in checks))
 
     def test_blast_radius_evidence_reachable(self):
-        # route / risk-profile / sink-scan / review-diff / slice-stories ask for
-        # `strengthens --input blast-radius` (the blast-radius evidence command)
+        # route / risk-profile / sink-scan / review-diff / slice-stories now apply
+        # the enabled decorations for evidence:blast-radius. The single-arity
+        # chokepoint (resolve_evidence) is what `decorations --target
+        # evidence:blast-radius` routes through at the CLI.
         resolver, _, _ = self._bundled_resolver()
-        inps = resolver.strengthens_inputs("blast-radius")
-        self.assertTrue(inps, "blast-radius evidence command must stay reachable via slot resolution")
-        self.assertTrue(all("{ext}" not in i["command"] for i in inps))
+        recs, contested = resolver.resolve_evidence("blast-radius")
+        self.assertFalse(contested, "sole blast-radius provider must not be contested")
+        self.assertTrue(recs, "blast-radius evidence command must stay reachable via the idiom")
+        self.assertTrue(all("{ext}" not in r["payload"]["command"] for r in recs))
 
 
 if __name__ == "__main__":
