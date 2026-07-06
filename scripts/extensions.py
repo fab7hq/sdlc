@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -187,6 +188,66 @@ def apply_enablement(exts, config=None, env=None):
         else:
             ext["enabled"], ext["reason"] = True, f"{ext['root_kind']}-root default-enabled"
     return exts
+
+
+# --------------------------------------------------------------------------- #
+# Degraded detection (docs/architecture.md §7 `extension:*`, STORY-015 / FR-5) —
+# an enabled extension whose declared `requires_tools` binary is absent from PATH
+# is `degraded`: a FIRST-CLASS state, the difference between "extension broke the
+# run" and "run continued at the core floor, visibly". Detection is an OFFLINE
+# PATH lookup (shutil.which — no exec, no network), cheap enough to run at every
+# scan and at G0_PRECHECK staleness checks.
+#
+# The current manifest vocabulary does NOT map a tool to the specific
+# contributions that need it, so per-contribution degradation (AC4) is not
+# distinguishable — the WHOLE extension degrades when any declared binary is
+# missing, `optional` or not. `optional` is SURFACED (so a human sees the missing
+# tool was optional) but does not change the outcome under today's schema;
+# distinguishing it needs a new manifest key and is a docs/extensions.md §3
+# change needing sign-off (STORY-015 stop condition -> FOLLOWUP-EXT-10), not an
+# invented key here. Degradation is fail-open for slots/evidence (they read
+# empty) and skip-with-log for strengthening (a check that cannot run is never a
+# silent pass); it never blocks the run by itself.
+# --------------------------------------------------------------------------- #
+def _which(bin_name, env=None):
+    """PATH lookup for a binary, honoring an explicit env's PATH (so a test can
+    inject a fake/empty PATH). Offline; no execution. An explicit env WITHOUT a
+    `PATH` key resolves to "" (nothing found -> degraded), never a silent fallback
+    to the real process PATH — masking degradation is the dangerous direction."""
+    env = os.environ if env is None else env
+    return shutil.which(bin_name, path=env.get("PATH", ""))
+
+
+def missing_tools(ext, env=None):
+    """The `requires_tools` entries of `ext` whose binary is absent from PATH —
+    each {bin, install_url, optional}. Offline (PATH lookup only). A malformed
+    `requires_tools` (not a list / a non-dict entry / no `bin`) contributes
+    nothing, so detection never crashes on a fat-fingered manifest."""
+    tools = (ext.get("manifest") or {}).get("requires_tools")
+    if not isinstance(tools, list):
+        return []
+    out = []
+    for t in tools:
+        if not isinstance(t, dict) or not t.get("bin"):
+            continue
+        if _which(t["bin"], env) is None:
+            out.append({"bin": t["bin"], "install_url": t.get("install_url"),
+                        "optional": bool(t.get("optional"))})
+    return out
+
+
+def detect_degraded(enabled_exts, env=None):
+    """Annotate each enabled ext IN PLACE with `missing_tools` + `degraded`
+    (True iff any declared binary is absent) and return the set of degraded
+    names. Enabled-only: a disabled extension is not running, so not degraded."""
+    degraded = set()
+    for e in enabled_exts:
+        miss = missing_tools(e, env)
+        e["missing_tools"] = miss
+        e["degraded"] = bool(miss)
+        if miss:
+            degraded.add(e["name"])
+    return degraded
 
 
 # --------------------------------------------------------------------------- #
@@ -429,9 +490,19 @@ def normalize_manifest(ext):
 # --------------------------------------------------------------------------- #
 # Resolver (§4.4)
 # --------------------------------------------------------------------------- #
+# Decoration modes that go DORMANT when the contributing extension is degraded
+# (§7): the capability-CLAIMING modes. A degraded ext's `strengthen` checks are
+# skipped-with-log (never a silent gate pass — the gate keeps its core floor) and
+# its `fill`/`provide` read empty so consumers take their documented degraded
+# path. `add-command` / `add-knowledge` / `register-type` / `append-items` stay
+# LIVE — commands remain invocable and report the gap themselves (AC6), and
+# knowledge/artifacts/checklists are passive.
+_DORMANT_WHEN_DEGRADED = {"strengthen", "provide", "fill"}
+
+
 class Resolver:
     def __init__(self, enabled_exts, aliases, slots=None,
-                 evidence_grants=None, contested_evidence=None):
+                 evidence_grants=None, contested_evidence=None, degraded=None):
         self._enabled = list(enabled_exts)
         self._by_name = {e["name"]: e for e in enabled_exts}
         self._aliases = dict(aliases or {})
@@ -441,6 +512,12 @@ class Resolver:
         # so a bare Resolver over a single-provider set behaves exactly as before.
         self._evidence_grants = dict(evidence_grants or {})
         self._contested_evidence = {s for s, _ in (contested_evidence or [])}
+        # Degraded extensions (§7, STORY-015). Passed explicitly by load(); when
+        # omitted, read from the annotated ext dicts (detect_degraded) so a
+        # Resolver over an un-annotated set is degraded-free — byte-identical to
+        # the pre-degradation behavior (single-provider parity).
+        self._degraded = (set(degraded) if degraded is not None
+                          else {e["name"] for e in enabled_exts if e.get("degraded")})
         self._commands, self._artifact_types = {}, {}
         for e in enabled_exts:
             contributes = e["manifest"].get("contributes") or {}
@@ -452,11 +529,19 @@ class Resolver:
                     self._artifact_types[a["type"]] = (e, a)
         # Normalized records (§3.1), built once in EXTENSION-NAME order so every
         # additive query composes deterministically (§5.5, algebra rule 4) — never
-        # scan order. Values keep raw {ext}; expansion is at query time.
-        self._decorations, self._hooks = [], []
+        # scan order. Values keep raw {ext}; expansion is at query time. A degraded
+        # ext's capability-claiming decorations are routed to `_skipped` (dormant),
+        # kept out of every query but surfaced by skipped_decorations() as the
+        # skip-with-log substrate.
+        self._decorations, self._hooks, self._skipped = [], [], []
         for e in sorted(enabled_exts, key=lambda x: x["name"]):
             norm = normalize_manifest(e)
-            self._decorations.extend(norm["decorations"])
+            deg = e["name"] in self._degraded
+            for d in norm["decorations"]:
+                if deg and d["mode"] in _DORMANT_WHEN_DEGRADED:
+                    self._skipped.append(d)
+                else:
+                    self._decorations.append(d)
             self._hooks.extend(norm["hooks"])
 
     def expand(self, ext, template):
@@ -514,6 +599,24 @@ class Resolver:
                         "payload": self._expand_payload(r["ext"], r["payload"])})
         return out
 
+    def skipped_decorations(self, target=None, mode=None, ext=None):
+        """Decorations suppressed because their contributing extension is degraded
+        (§7) — the SKIP-WITH-LOG substrate. A dormant strengthening check surfaced
+        here is a check that CANNOT run, never a silent pass; callers log it so the
+        gap is visible while the gate keeps its core floor. Same shape + {ext}
+        expansion + name order as decorations(); empty when nothing is degraded."""
+        out = []
+        for r in self._skipped:
+            if target is not None and r["target"] != target:
+                continue
+            if mode is not None and r["mode"] != mode:
+                continue
+            if ext is not None and r["ext"] != ext:
+                continue
+            out.append({"ext": r["ext"], "target": r["target"], "mode": r["mode"],
+                        "payload": self._expand_payload(r["ext"], r["payload"])})
+        return out
+
     def hooks(self, ext=None):
         """Enabled hook records (instance plane, §5.5), `run` {ext}-expanded, in
         extension-name order. PARSE + EXPOSE only — dispatch is unchanged (V2-M2):
@@ -538,7 +641,7 @@ class Resolver:
         the resolved slot map (contested -> nobody, §4.3); the command list is
         composed from the normalized add-command records."""
         owner = self._slots.get(slot)
-        if not owner:
+        if not owner or owner in self._degraded:  # empty, or the owner is degraded -> dormant (§7)
             return None
         cmds = [{"ext": r["ext"], "command": r["payload"]["command"],
                  "persona": r["payload"]["persona"], "task": r["payload"]["task"]}
@@ -971,7 +1074,13 @@ def extensions_index_body(exts, aliases=None):
             if isinstance(c, dict) and c.get("command"):
                 invs.append(f"`{_ext_invocation(name, c['command'], aliases)}`")
         purpose = _cell(e["manifest"].get("description", ""))[:100]
-        rows.append(f"| `{_cell(name)}` | {', '.join(invs)} | {purpose} |")
+        # Degraded marker (§7, AC3) so Ada sees it at G0_PRECHECK. Only annotated
+        # when degraded, so a healthy roster is byte-identical to before.
+        cell = f"`{_cell(name)}`"
+        if e.get("degraded"):
+            miss = ", ".join(m["bin"] for m in (e.get("missing_tools") or []) if m.get("bin"))
+            cell += f" ⚠️ **degraded** (missing: {_cell(miss)})"
+        rows.append(f"| {cell} | {', '.join(invs)} | {purpose} |")
     return "\n".join(rows)
 
 
@@ -1003,7 +1112,47 @@ def write_index(report, project_root=None):
 
 
 # --------------------------------------------------------------------------- #
-# Top-level: scan -> enable -> aliases -> slots -> resolver
+# Degraded telemetry (§7, AC5) — a scan appends one `extension_degraded` line to
+# `.fab7/sdlc/events.jsonl` per extension ENTERING or LEAVING the degraded state
+# since the last scan. The event log is the append-only substrate we already own,
+# so it is also the memory of the previous scan's state: the believed-degraded
+# set is reconstructed from the most recent event per extension (no extra state
+# file). Emission is BEST-EFFORT — a missing/unwritable log, an absent events
+# module, or a bad append is swallowed, because degradation reporting must never
+# block the run by itself.
+# --------------------------------------------------------------------------- #
+def _events_path(project_root):
+    return os.path.join(os.path.abspath(project_root), ".fab7/sdlc", "events.jsonl")
+
+
+def _emit_degraded_transitions(project_root, degraded, enabled):
+    """Append an events.jsonl line for each extension whose degraded state changed
+    since the last scan. No-op when `.fab7/sdlc/` is absent (pre-init) or on any
+    telemetry error."""
+    pr = os.path.abspath(project_root)
+    if not os.path.isdir(os.path.join(pr, ".fab7/sdlc")):
+        return
+    try:
+        import events as ev  # noqa: PLC0415 - lazy: telemetry is best-effort
+        path = _events_path(pr)
+        last = {}
+        for r in ev.read_all(path):
+            if r.get("event") == "extension_degraded" and r.get("ext"):
+                last[r["ext"]] = r.get("to")
+        prior = {name for name, to in last.items() if to == "degraded"}
+        detail = {e["name"]: (e.get("missing_tools") or []) for e in enabled}
+        for name in sorted(degraded - prior):          # entered degraded
+            tool = (detail.get(name) or [{}])[0].get("bin")
+            ev.append({"event": "extension_degraded", "ext": name, "to": "degraded",
+                       "tool": tool}, path=path)
+        for name in sorted(prior - degraded):          # left degraded (recovered or disabled)
+            ev.append({"event": "extension_degraded", "ext": name, "to": "ok"}, path=path)
+    except Exception:  # noqa: BLE001 - a telemetry failure never blocks a scan (§7)
+        return
+
+
+# --------------------------------------------------------------------------- #
+# Top-level: scan -> enable -> degraded -> aliases -> slots -> resolver
 # --------------------------------------------------------------------------- #
 def load(project_root=None, roots=None, persist=True, env=None):
     pr = os.path.abspath(project_root or _find_project_root())
@@ -1011,6 +1160,7 @@ def load(project_root=None, roots=None, persist=True, env=None):
     config = load_config(pr)
     exts = apply_enablement(scan(roots), config, env)
     enabled = [e for e in exts if e["enabled"]]
+    degraded = detect_degraded(enabled, env)   # annotates each enabled ext in place (§7)
     aliases, contested, denies, changed = resolve_aliases(enabled, config, core_command_names())
     slots, contested_slots = resolve_slots(enabled)
     evidence_grants, contested_evidence, evidence_denies, ev_changed = \
@@ -1030,10 +1180,15 @@ def load(project_root=None, roots=None, persist=True, env=None):
               "evidence_grants": evidence_grants,
               "contested_evidence": contested_evidence,
               "evidence_denies": evidence_denies,
+              "degraded": sorted(degraded),
+              "degraded_detail": {e["name"]: e["missing_tools"]
+                                  for e in enabled if e.get("degraded")},
               "unknown_inputs": unknown_evidence_inputs(enabled)}
-    if persist:  # index is regenerated local state — refresh it on every scan
+    if persist:  # index + telemetry are regenerated run state — refresh on every scan
+        _emit_degraded_transitions(pr, degraded, enabled)
         write_index(report, pr)
-    return Resolver(enabled, aliases, slots, evidence_grants, contested_evidence), report
+    return Resolver(enabled, aliases, slots, evidence_grants,
+                    contested_evidence, degraded), report
 
 
 # --------------------------------------------------------------------------- #
@@ -1262,6 +1417,14 @@ def main(argv=None):
         for ext_name, key in report.get("unknown_inputs", []):
             print(f"  evidence input '{key}' (declared by {ext_name}) is not a known core "
                   f"slot — known: {', '.join(sorted(known_evidence_slots()))}", file=sys.stderr)
+        for name in report.get("degraded", []):
+            miss = ", ".join(
+                f"{m['bin']} (install: {m.get('install_url') or 'n/a'}"
+                f"{', optional' if m.get('optional') else ''})"
+                for m in report.get("degraded_detail", {}).get(name) or [])
+            print(f"  extension '{name}' DEGRADED — missing tool(s): {miss}; its strengthening "
+                  f"checks are skipped-with-log and its slots/evidence read empty (commands stay "
+                  f"invocable) (§7)", file=sys.stderr)
         return 0
     if args.cmd == "list":
         for e in report["enabled"]:
@@ -1289,6 +1452,10 @@ def main(argv=None):
     if args.cmd == "strengthens":
         if args.gate:
             print(json.dumps(resolver.strengthens_for_gate(args.gate)))
+            for r in resolver.skipped_decorations(f"gate:{args.gate}", mode="strengthen"):
+                print(f"  strengthening check for gate:{args.gate} from '{r['ext']}' SKIPPED — "
+                      f"extension degraded (required tool missing); gate keeps its core floor (§7)",
+                      file=sys.stderr)
             return 0
         if args.input_slot:
             recs, contested = resolver.resolve_evidence(args.input_slot)
@@ -1348,6 +1515,11 @@ def main(argv=None):
                 recs = [r for r in recs if r["ext"] == args.ext]
         else:
             recs = resolver.decorations(args.target, args.mode, args.ext)
+        # Skip-with-log: a degraded ext's dormant decorations for this target are
+        # never silently dropped — surface each one so the gap is visible (§7).
+        for r in resolver.skipped_decorations(args.target, args.mode, args.ext):
+            print(f"  decoration {r['target']} {r['mode']} from '{r['ext']}' SKIPPED — "
+                  f"extension degraded (required tool missing) (§7)", file=sys.stderr)
         if args.json:
             print(json.dumps(recs, indent=2))
             return 1 if contested_ev else 0
@@ -1401,8 +1573,14 @@ def main(argv=None):
             print(f"no such extension: {args.name}", file=sys.stderr)
             return 1
         for e in rows:
-            print(f"{e['name']}: {'enabled' if e['enabled'] else 'disabled'} "
-                  f"({e['root_kind']}, tier {e['tier']}) — {e['reason']}")
+            if e["enabled"] and e.get("degraded"):
+                miss = ", ".join(
+                    f"{m['bin']} ({m.get('install_url') or 'no url'})"
+                    for m in e.get("missing_tools") or [])
+                state = f"degraded — missing: {miss}"
+            else:
+                state = "enabled" if e["enabled"] else "disabled"
+            print(f"{e['name']}: {state} ({e['root_kind']}, tier {e['tier']}) — {e['reason']}")
         return 0
     return 2
 

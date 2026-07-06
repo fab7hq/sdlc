@@ -43,8 +43,13 @@ REQUIRED = {
     "adaptation_proposed": ["context"],
     "seam_proposed": ["seam"],
     "skill_evolution_proposed": ["proposal"],
+    # An enabled extension entering/leaving the degraded state across scans
+    # (extensions.py, STORY-015 / FR-5). `ext` names it; `to` is the state it
+    # moved to. `tool` (the missing binary) is optional context.
+    "extension_degraded": ["ext", "to"],
 }
 GATE_RESULTS = {"pass", "blocked", "not-run"}
+DEGRADED_STATES = {"degraded", "ok"}
 
 
 def default_log_path(start=None):
@@ -92,6 +97,9 @@ def validate(event):
             problems.append(f"{etype}: missing required key {key!r}")
     if etype == "gate" and event.get("result") not in GATE_RESULTS:
         problems.append(f"gate.result must be one of {sorted(GATE_RESULTS)} (got {event.get('result')!r})")
+    if etype == "extension_degraded" and event.get("to") not in DEGRADED_STATES:
+        problems.append(f"extension_degraded.to must be one of {sorted(DEGRADED_STATES)} "
+                        f"(got {event.get('to')!r})")
     return problems
 
 

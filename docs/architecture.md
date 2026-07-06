@@ -423,8 +423,19 @@ is generated, this is the rationale.
   first-class state** (required tool missing → its commands report the gap,
   its strengthening checks are skipped-with-log, its slots read as empty): it
   is the difference between "extension broke the run" and "run continued at
-  the core floor".
-- **Events:** `extension:enabled/disabled`, `scan:completed`.
+  the core floor". **Implemented** (`extensions.py`): a scan does an offline
+  PATH lookup of each enabled manifest's `requires_tools`; a missing binary
+  marks the extension `degraded` (reported by `scan`/`status` and flagged in
+  the generated index), whereupon its `strengthen`/`fill`/`provide`
+  decorations go dormant (`strengthen` skipped-with-log, `fill`/`provide` read
+  empty) while its commands stay invocable. Detection cannot yet map a tool to
+  the *specific* contributions that need it (no manifest vocabulary), so the
+  **whole** extension degrades when any declared binary is missing — `optional`
+  is surfaced but does not narrow the blast radius; per-contribution
+  degradation is a future `requires_tools` schema addition.
+- **Events:** `extension:enabled/disabled`, `scan:completed`. Entering or
+  leaving `degraded` across scans appends an `extension_degraded` telemetry
+  line to `.fab7/sdlc/events.jsonl`.
 - **Sockets: none.** No extension decorates another; a decoration target with
   an `<ext>:` prefix is rejected at manifest validation.
 
