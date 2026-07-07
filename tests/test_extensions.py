@@ -250,6 +250,35 @@ class TestConfigRoundTripAndMaterialize(unittest.TestCase):
         ext.load(project_root=proj, roots=rs, persist=False)
         self.assertFalse(os.path.exists(ext.config_path(proj)))
 
+    def test_sync_cli_materializes_grants_and_index(self):
+        # The bootstrap entry point (init-ledger runs `extensions.py sync`): a
+        # persisting scan that lands uncontested flat-alias grants in the config
+        # and writes the generated index, so a grant is sticky from first-live.
+        proj = tempfile.mkdtemp()
+        os.makedirs(os.path.join(proj, ".fab7/sdlc"))
+        b = tempfile.mkdtemp()
+        make_ext(b, "mock", command="mockup", alias="flat")
+        rs = [("bundled", b), ("user", "/nope-u"), ("project", os.path.join(proj, ".fab7/sdlc", "ext"))]
+        # sync reads default_roots off --root, so point the bundled root at `b`
+        # by monkeypatching default_roots for this project.
+        orig = ext.default_roots
+        ext.default_roots = lambda pr=None: rs
+        try:
+            rc = ext.main(["--root", proj, "sync"])
+        finally:
+            ext.default_roots = orig
+        self.assertEqual(rc, 0)
+        self.assertEqual(ext.load_config(proj).get("aliases", {}).get("mockup"), "mock")
+        self.assertTrue(os.path.exists(ext.index_path(proj)))
+
+    def test_sync_cli_refuses_uninitialized_project(self):
+        # sync materializes into an EXISTING project; without .fab7/sdlc it errors
+        # (chicken-and-egg: init-ledger creates the dir first) rather than scatter
+        # state into a non-project directory.
+        proj = tempfile.mkdtemp()  # no .fab7/sdlc
+        rc = ext.main(["--root", proj, "sync"])
+        self.assertEqual(rc, 2)
+
     def test_save_preserves_config_section(self):
         proj = tempfile.mkdtemp()
         os.makedirs(os.path.join(proj, ".fab7/sdlc"))

@@ -50,7 +50,7 @@ When Ada has built a packet, she emits the lifecycle event before spawning the w
 
 ## Worker Result Contract
 
-Every worker returns this shape in the final message or writes it to the requested artifact path.
+Every worker produces this shape. A worker **spawned as a subagent** returns it as its final message — that message is the orchestrator's return channel, not user-facing output. A command run **interactively in the main conversation** (a `/fab7-sdlc:*` slash command) instead writes it to `.fab7/sdlc/assignments/<id>.result.yaml` (assignment/story id if one applies, else `<command>-<YYYYMMDD-HHMM>`) and replies with a short summary plus artifact paths — the contract YAML is never echoed to the console.
 
 ```yaml
 assignment_id: "same as input"

@@ -2945,6 +2945,8 @@ def main(argv=None):
     ap.add_argument("--root", help="project root (default: nearest .fab7/sdlc upward)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scan", help="scan roots and report enabled/disabled with reasons")
+    sub.add_parser("sync", help="materialize grants + regenerate the index (the persisting scan "
+                   "run at project bootstrap, e.g. init-ledger)")
     sub.add_parser("list", help="list enabled extensions")
     rz = sub.add_parser("resolve", help="resolve a command or artifact type to its owning extension")
     rz.add_argument("kind", choices=["command", "artifact-type"])
@@ -3013,6 +3015,32 @@ def main(argv=None):
             print(f"scaffolded {rep['shape']} extension {rep['name']} at {rep['path']} "
                   f"({len(rep['files'])} files)")
             print(f"  next: python3 scripts/extensions.py conform --path {rep['path']} --force")
+        return 0
+
+    # `sync` is the one DELIBERATE materialization entry point (§4.3, §5.4): it
+    # runs the persisting scan so a bundled extension's uncontested flat-alias
+    # grants land in .fab7/sdlc/extensions.yaml and the generated index refreshes.
+    # Project bootstrap (init-ledger) calls it as soon as .fab7/sdlc/ exists, so a
+    # grant becomes sticky config the first time the project is live — not
+    # scan-order luck at every later scan. Idempotent: grants are sticky and the
+    # index regenerates deterministically, so re-running changes nothing.
+    if args.cmd == "sync":
+        pr = os.path.abspath(args.root or _find_project_root())
+        if not os.path.isdir(os.path.join(pr, ".fab7/sdlc")):
+            print(f"error: no .fab7/sdlc project at {pr} — run init-ledger first "
+                  f"(sync materializes grants into an existing project)", file=sys.stderr)
+            return 2
+        _, report = load(pr, persist=True)
+        granted = report.get("aliases") or {}
+        ev = report.get("evidence_grants") or {}
+        print(f"synced {pr}: {len(report['enabled'])} extension(s) enabled, "
+              f"{len(granted)} flat-alias grant(s), {len(ev)} evidence grant(s) "
+              f"materialized in .fab7/sdlc/extensions.yaml")
+        for flat, owner in sorted(granted.items()):
+            print(f"  alias '{flat}' -> {owner}")
+        for flat, names in report.get("contested", []):
+            print(f"  alias '{flat}' contested ({', '.join(names)}) — granted to nobody; "
+                  f"assign it in .fab7/sdlc/extensions.yaml aliases:", file=sys.stderr)
         return 0
 
     # Diagnostic CLI is read-only; materialization happens in the lifecycle

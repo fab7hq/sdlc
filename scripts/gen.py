@@ -177,8 +177,11 @@ def _command_steps(role_key, role, cmd):
     return "\n".join([
         f"Run the **{name}** command as {display}.", "",
         f"1. Load `{task}` and execute its procedure exactly.",
-        "2. Produce the durable artifact it names and return the Worker Result",
-        "   Contract (`references/agents.md`).",
+        "2. Produce the durable artifact it names. Write the Worker Result Contract",
+        "   (`references/agents.md`) to `.fab7/sdlc/assignments/<id>.result.yaml`",
+        "   (assignment/story id if one applies, else `<command>-<YYYYMMDD-HHMM>`;",
+        "   create the directory if needed). Do NOT print the contract — reply with",
+        "   a short summary, the artifact paths, and any blockers.",
         f"3. Output: {cmd.get('output', '')}", "",
     ])
 
@@ -369,6 +372,18 @@ def lint_task_file(text):
     return bad
 
 
+def _ext_command_summary(resolver, e, c):
+    """The one-line command description gen writes into `description:` frontmatter.
+    Prefer the manifest's declared `summary` ({ext}-expanded); fall back to a
+    generated line naming the command and its owning extension so the flat alias
+    and its canonical `<ext>:<command>` twin are never both blank (which reads as
+    a duplicate registration in a command palette)."""
+    summary = resolver.expand(e, c.get("summary", ""))
+    if summary:
+        return summary
+    return f"{c['command']} — from the {e['name']} extension"
+
+
 def load_ext_commands(project_root=None, roots=None, env=None):
     """Enabled extensions' command contributions, `{ext}`-expanded to absolute
     task paths, plus the (in-memory, non-persisted) alias grants. Returns
@@ -394,8 +409,9 @@ def load_ext_commands(project_root=None, roots=None, env=None):
                 "command": c["command"],
                 "task": resolver.expand(e, "{ext}/" + task_rel) if task_rel else "",
                 # Expand {ext} in every emitted field, not just task — no literal
-                # {ext} token may survive into a generated file (AC3).
-                "summary": resolver.expand(e, c.get("summary", "")),
+                # {ext} token may survive into a generated file (AC3). `summary`
+                # falls back to a generated line so no ext command is ever blank.
+                "summary": _ext_command_summary(resolver, e, c),
                 "output": resolver.expand(e, c.get("output", "")),
             })
     return cmds, dict(report.get("aliases") or {})
@@ -427,8 +443,11 @@ def _ext_command_steps(cmd):
     return "\n".join([
         f"Run the **{cmd['command']}** command from the `{cmd['ext']}` extension{persona}.", "",
         f"1. Load `{cmd['task']}` and execute its procedure exactly.",
-        "2. Produce the durable artifact it names and return the Worker Result",
-        "   Contract (`references/agents.md`).",
+        "2. Produce the durable artifact it names. Write the Worker Result Contract",
+        "   (`references/agents.md`) to `.fab7/sdlc/assignments/<id>.result.yaml`",
+        "   (assignment/story id if one applies, else `<command>-<YYYYMMDD-HHMM>`;",
+        "   create the directory if needed). Do NOT print the contract — reply with",
+        "   a short summary, the artifact paths, and any blockers.",
         f"3. Output: {cmd.get('output', '')}", "",
     ])
 
@@ -468,15 +487,25 @@ def _aliased(cmd, aliases):
     return aliases.get(cmd["command"]) == cmd["ext"]
 
 
+def _alias_marked(cmd):
+    """A copy of `cmd` whose description marks the FLAT form as an alias of its
+    canonical `<ext>:<command>` (§4.3). The flat `/fab7-sdlc:<command>` and the
+    canonical `/fab7-sdlc:<ext>:<command>` back the same task, so without a marker
+    the two palette entries look like a duplicate registration; the flat one now
+    reads `<ext>:<command> (alias)`, naming the canonical it points at."""
+    return {**cmd, "summary": f"{cmd['ext']}:{cmd['command']} (alias)"}
+
+
 def ext_claude_outputs(cmds, aliases, out_root, home=None):
     base = os.path.abspath(out_root)
     out = {}
     for c in cmds:
-        body = _ext_claude_command(c)
         # Canonical namespaced form: nested dir => /fab7-sdlc:<ext>:<command>.
-        out[os.path.join(base, ".claude", "commands", "fab7-sdlc", c["ext"], f"{c['command']}.md")] = body
-        if _aliased(c, aliases):  # flat /fab7-sdlc:<command>
-            out[os.path.join(base, ".claude", "commands", "fab7-sdlc", f"{c['command']}.md")] = body
+        out[os.path.join(base, ".claude", "commands", "fab7-sdlc", c["ext"], f"{c['command']}.md")] = \
+            _ext_claude_command(c)
+        if _aliased(c, aliases):  # flat /fab7-sdlc:<command>, marked as an alias
+            out[os.path.join(base, ".claude", "commands", "fab7-sdlc", f"{c['command']}.md")] = \
+                _ext_claude_command(_alias_marked(c))
     return out
 
 
@@ -484,10 +513,12 @@ def ext_codex_outputs(cmds, aliases, out_root, home):
     home = os.path.abspath(home or os.path.expanduser("~"))
     out = {}
     for c in cmds:
-        body = _ext_codex_prompt(c)  # Codex prompts are global-only, flat filenames
-        out[os.path.join(home, ".codex", "prompts", f"fab7-sdlc-{c['ext']}-{c['command']}.md")] = body
+        # Codex prompts are global-only, flat filenames.
+        out[os.path.join(home, ".codex", "prompts", f"fab7-sdlc-{c['ext']}-{c['command']}.md")] = \
+            _ext_codex_prompt(c)
         if _aliased(c, aliases):
-            out[os.path.join(home, ".codex", "prompts", f"fab7-sdlc-{c['command']}.md")] = body
+            out[os.path.join(home, ".codex", "prompts", f"fab7-sdlc-{c['command']}.md")] = \
+                _ext_codex_prompt(_alias_marked(c))
     return out
 
 

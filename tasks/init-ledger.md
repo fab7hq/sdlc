@@ -30,6 +30,7 @@ Initialize the one authoritative status ledger and its story entries so live sta
 5. Initialize the `gates` block per story (`G0_PRECHECK` … as applicable) with `decision: not-run` and empty evidence/decider — these are filled by the orchestrator at gate time, not here.
 6. Initialize each story's `audit` block (commit, completed_at, validation_artifact, last_run_id, status_reason, blocked_reason) to null.
 7. Write `.fab7/sdlc/status.yaml`, then run `python3 scripts/validate_artifacts.py --type ledger .fab7/sdlc/status.yaml`. A non-zero exit means the ledger is incomplete — fix it before handing off. **(elicit: false — agent-authored)**
+8. Run `python3 scripts/extensions.py sync` — the first persisting scan for the now-live project. This materializes each bundled extension's uncontested flat-alias grants into `.fab7/sdlc/extensions.yaml` (so they become sticky config, not scan-order luck) and refreshes the generated command index. Report any contested-alias warnings it prints; they are not fatal here. **(elicit: false — agent-authored)**
 
 ## HALT / Blocking conditions
 
@@ -41,7 +42,7 @@ Return `status: blocked` (do not guess) when:
 
 ## Output contract
 
-- **Writes/updates:** `.fab7/sdlc/status.yaml` (story entries, scopes, validation, invariants, gate stubs, audit stubs), validator-clean.
+- **Writes/updates:** `.fab7/sdlc/status.yaml` (story entries, scopes, validation, invariants, gate stubs, audit stubs), validator-clean; `.fab7/sdlc/extensions.yaml` (materialized alias/evidence grants) and the generated command index, via the bootstrap `extensions.py sync`.
 - **Returns:** Worker Result Contract with the ledger path, the validator result in `validation.ran`, initial per-story status in `findings`, any unreconciled conflict in `open_decisions`, and `handoff` → `build` (or `gate-check` for `G1_READY`).
 
 ## Done when

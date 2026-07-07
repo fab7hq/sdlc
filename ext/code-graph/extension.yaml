@@ -16,9 +16,12 @@ setup:                              # §5.1 — runs at enable, not at core inst
 
 contributes:
   commands:
-    - {persona: capability_scout, command: explore,        task: tasks/explore.md,        alias: flat}
-    - {persona: capability_scout, command: map-code,       task: tasks/map-code.md,       alias: flat}
-    - {persona: capability_scout, command: discover-seams, task: tasks/discover-seams.md, alias: flat}
+    - {persona: capability_scout, command: explore,        task: tasks/explore.md,        alias: flat,
+       summary: "Answer a how/where-does-X-work question via the cross-repo code graph"}
+    - {persona: capability_scout, command: map-code,       task: tasks/map-code.md,       alias: flat,
+       summary: "Build or refresh the project's cross-repo code graph (structural memory)"}
+    - {persona: capability_scout, command: discover-seams, task: tasks/discover-seams.md, alias: flat,
+       summary: "Recover cross-repo seams — connections that live in no AST"}
   skill: skill/                     # agent-facing knowledge (§5.4)
   strengthens:
     - {gate: G2_SCOPE, evidence: "blast-radius disjointness",

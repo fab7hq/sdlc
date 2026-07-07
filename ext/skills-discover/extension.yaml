@@ -13,6 +13,8 @@ provides: [discovery-provider]           # capability slot (§5.6): core prose a
 
 contributes:
   commands:
-    - {persona: capability_scout, command: find-skills,   task: tasks/find-skills.md,   alias: flat}
-    - {persona: capability_scout, command: install-skill, task: tasks/install-skill.md, alias: flat}
+    - {persona: capability_scout, command: find-skills,   task: tasks/find-skills.md,   alias: flat,
+       summary: "Search the find-skills marketplace for candidate skills (discovery provider)"}
+    - {persona: capability_scout, command: install-skill, task: tasks/install-skill.md, alias: flat,
+       summary: "Install a discovered skill at a pinned version (npx skills add)"}
   skill: skill/                        # agent-facing knowledge (§5.4)

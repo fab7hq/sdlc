@@ -422,6 +422,19 @@ class TestExtEmitters(unittest.TestCase):
         self.assertIn(canon, with_alias)
         self.assertIn(flat, with_alias)
 
+    def test_flat_alias_body_is_marked_canonical_is_not(self):
+        # §4.3: the flat /fab7-sdlc:<command> entry is marked as an alias of its
+        # canonical <ext>:<command>, so the two palette entries are distinct; the
+        # canonical /fab7-sdlc:<ext>:<command> keeps the plain summary.
+        base = tempfile.mkdtemp()
+        canon = os.path.join(base, ".claude/commands/fab7-sdlc/demo/demo-run.md")
+        flat = os.path.join(base, ".claude/commands/fab7-sdlc/demo-run.md")
+        out = gen.ext_claude_outputs([self.CMD], {"demo-run": "demo"}, base)
+        # `(...)` forces YAML quoting of the description value.
+        self.assertIn('description: "demo:demo-run (alias)"', out[flat])
+        self.assertIn("description: Run it", out[canon])
+        self.assertNotIn("(alias)", out[canon])
+
     def test_codex_prompts_are_global_and_flat_named(self):
         home = tempfile.mkdtemp()
         out = gen.ext_codex_outputs([self.CMD], {"demo-run": "demo"}, tempfile.mkdtemp(), home)
@@ -499,6 +512,22 @@ class TestExtOverlayIntegration(unittest.TestCase):
         cmds, _ = gen.load_ext_commands(project_root=proj, roots=roots, env={})
         self.assertNotIn("{ext}", cmds[0]["output"])
         self.assertIn(os.path.join(extdir, "artifacts", "out.md"), cmds[0]["output"])
+
+    def test_missing_summary_falls_back_to_generated_description(self):
+        # A manifest command with no `summary` must still emit a non-blank
+        # description so the flat alias and its canonical twin are not both blank
+        # (which reads as an accidental duplicate in a command palette).
+        manifest = DEMO_MANIFEST.replace('      summary: "Run the demo"\n', "")
+        proj, _extdir, roots = _make_project(manifest=manifest)
+        cmds, _ = gen.load_ext_commands(project_root=proj, roots=roots, env={})
+        self.assertEqual(cmds[0]["summary"], "demo-run — from the demo extension")
+        body = gen._ext_claude_command(cmds[0])
+        self.assertNotIn('description: ""', body)
+
+    def test_declared_summary_wins_over_fallback(self):
+        proj, _extdir, roots = _make_project()  # DEMO_MANIFEST declares a summary
+        cmds, _ = gen.load_ext_commands(project_root=proj, roots=roots, env={})
+        self.assertEqual(cmds[0]["summary"], "Run the demo")
 
     def test_neutral_env_ignores_shell_kill_switch(self):
         # F1: env={} means neutral; a stray FAB7_SDLC_EXT in the process env must not
